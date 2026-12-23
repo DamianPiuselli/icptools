@@ -33,13 +33,16 @@ class Processor:
         if not istd_names:
             return
 
-        # Calculate baseline CPS from calibration blanks
+        # Calculate baseline CPS from non-excluded calibration blanks
         cal_blks = [
             s
             for s in self.batch.samples
-            if s.sample_type == SampleType.BLANK
-            or "calblk" in (s.sample_name or "").lower()
-            or "calblk" in (s.data_file or "").lower()
+            if not getattr(s, "excluded", False)
+            and (
+                s.sample_type == SampleType.BLANK
+                or "calblk" in (s.sample_name or "").lower()
+                or "calblk" in (s.data_file or "").lower()
+            )
         ]
 
         baseline_is: Dict[str, float] = {}
@@ -52,12 +55,14 @@ class Processor:
             if cps_list:
                 baseline_is[is_name] = sum(cps_list) / len(cps_list)
             else:
-                # Fallback: first sample that has this ISTD
+                # Fallback: first non-excluded sample that has this ISTD
                 first_cps = next(
                     (
                         s.raw_intensities[is_name]
                         for s in self.batch.samples
-                        if is_name in s.raw_intensities and s.raw_intensities[is_name] > 0
+                        if not getattr(s, "excluded", False)
+                        and is_name in s.raw_intensities
+                        and s.raw_intensities[is_name] > 0
                     ),
                     None,
                 )
@@ -122,7 +127,7 @@ class Processor:
         avg_blank_concs: Dict[str, Dict[str, list]] = {}
 
         for sample in self.batch.samples:
-            if sample.sample_type == SampleType.METHOD_BLANK:
+            if sample.sample_type == SampleType.METHOD_BLANK and not getattr(sample, "excluded", False):
                 pg = sample.prep_group
                 if pg not in avg_blank_concs:
                     avg_blank_concs[pg] = {analyte: [] for analyte in self.calibration_models.keys()}

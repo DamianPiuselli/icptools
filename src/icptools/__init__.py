@@ -1,4 +1,5 @@
 from .calibration import VALID_WEIGHTINGS, CalibrationModel, estimate_instrumental_lod_loq
+from .diagnostics import DiagnosticAlert, diagnostics_to_dataframe, run_diagnostics
 from .models import (
     Analyte,
     Batch,
@@ -58,6 +59,9 @@ __all__ = [
     "QCEvaluator",
     "QCEvaluationResult",
     "get_qc_summary",
+    "DiagnosticAlert",
+    "run_diagnostics",
+    "diagnostics_to_dataframe",
     "select_optimal_dilution",
     "export_multidilution_report",
 ]

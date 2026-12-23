@@ -87,9 +87,12 @@ def export_multidilution_report(
     loq_dict = instrument_loqs or {}
     unit_map = units or {}
 
-    # Identify all distinct dilution factors among unknown samples
+    # Identify all distinct dilution factors among non-excluded unknown samples
     unknown_samples = [
-        s for s in batch.samples if s.sample_type in (SampleType.UNKNOWN, SampleType.QC, SampleType.METHOD_BLANK)
+        s
+        for s in batch.samples
+        if not getattr(s, "excluded", False)
+        and s.sample_type in (SampleType.UNKNOWN, SampleType.QC, SampleType.METHOD_BLANK)
     ]
     distinct_dfs = sorted(list(set(s.dilution_factor for s in unknown_samples if s.sample_type == SampleType.UNKNOWN)))
     if not distinct_dfs:
@@ -112,8 +115,11 @@ def export_multidilution_report(
         samples_at_df = [
             s.sample_id
             for s in batch.samples
-            if s.dilution_factor == df_factor
-            or s.sample_type in (SampleType.BLANK, SampleType.STANDARD, SampleType.METHOD_BLANK)
+            if not getattr(s, "excluded", False)
+            and (
+                s.dilution_factor == df_factor
+                or s.sample_type in (SampleType.BLANK, SampleType.STANDARD, SampleType.METHOD_BLANK)
+            )
         ]
 
         # Determine default unit for this dilution level
@@ -162,9 +168,9 @@ def export_multidilution_report(
     client_names = []
     samples_by_name: Dict[str, List[Sample]] = {}
     for s in batch.samples:
-        if s.sample_type not in (SampleType.UNKNOWN, SampleType.DUPLICATE):
+        if getattr(s, "excluded", False) or s.sample_type not in (SampleType.UNKNOWN, SampleType.DUPLICATE):
             continue
-        name = s.sample_name or s.sample_id
+        name = s.display_name
         if name not in samples_by_name:
             samples_by_name[name] = []
             client_names.append(name)

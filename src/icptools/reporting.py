@@ -208,6 +208,8 @@ def export_excel_formula_report(
     cal_samples = []
     cal_sample_ids = set()
     for s in batch.samples:
+        if getattr(s, "excluded", False):
+            continue
         has_known = any(a in s.known_concentrations for a in target_analytes)
         is_std_type = s.sample_type in (SampleType.STANDARD, SampleType.BLANK)
         # Check if specified in batch.analyte_calibration_standards
@@ -227,10 +229,12 @@ def export_excel_formula_report(
         target_samples = []
         for sid in samples:
             found_sample = batch.get_sample(sid)
-            if found_sample is not None:
+            if found_sample is not None and not getattr(found_sample, "excluded", False):
                 target_samples.append(found_sample)
     else:
-        target_samples = [s for s in batch.samples if s.sample_id not in cal_sample_ids]
+        target_samples = [
+            s for s in batch.samples if s.sample_id not in cal_sample_ids and not getattr(s, "excluded", False)
+        ]
 
     # Check if solid matrix is present among target samples
     has_solid = any(s.matrix == SampleMatrix.SOLID for s in target_samples)
@@ -306,7 +310,15 @@ def export_excel_formula_report(
     for a in target_analytes:
         pos_concs: List[float] = []
         std_ids_a = batch.analyte_calibration_standards.get(a)
+        excl_pts_a = getattr(batch, "excluded_cal_points", {}).get(a, [])
         for s in cal_samples:
+            is_excl_a = excl_pts_a and (
+                s.sample_id in excl_pts_a
+                or (s.sample_name is not None and s.sample_name in excl_pts_a)
+                or (s.data_file is not None and s.data_file in excl_pts_a)
+            )
+            if is_excl_a:
+                continue
             is_std_a = True
             if std_ids_a is not None:
                 is_std_a = (
@@ -343,8 +355,17 @@ def export_excel_formula_report(
             a_wt = analyte_weight_modes[a]
 
             std_ids = batch.analyte_calibration_standards.get(a)
-            is_std_for_a = True
-            if std_ids is not None:
+            excl_pts = getattr(batch, "excluded_cal_points", {}).get(a, [])
+            is_excl_for_a = bool(
+                excl_pts
+                and (
+                    s.sample_id in excl_pts
+                    or (s.sample_name is not None and s.sample_name in excl_pts)
+                    or (s.data_file is not None and s.data_file in excl_pts)
+                )
+            )
+            is_std_for_a = not is_excl_for_a
+            if is_std_for_a and std_ids is not None:
                 is_std_for_a = (
                     s.sample_id in std_ids
                     or (s.sample_name is not None and s.sample_name in std_ids)
@@ -740,7 +761,7 @@ def export_excel_formula_report(
         r_client = client_start_row + cl_idx
         r_proc = sample_start_row + s_idx
 
-        sample_label = s.sample_name if s.sample_name else s.sample_id
+        sample_label = s.display_name
         c_id = ws.cell(row=r_client, column=1, value=sample_label)
         c_id.alignment = align_left
         c_id.font = font_bold
@@ -889,8 +910,7 @@ def export_excel_formula_report(
         "sheet_title": ws.title,
         "client_start_row": client_start_row,
         "client_samples": [
-            (s.sample_name if s.sample_name else s.sample_id, client_start_row + cl_idx)
-            for cl_idx, (s_idx, s) in enumerate(client_samples)
+            (s.display_name, client_start_row + cl_idx) for cl_idx, (s_idx, s) in enumerate(client_samples)
         ],
         "target_analytes": target_analytes,
         "sample_start_row": sample_start_row,
@@ -925,14 +945,16 @@ def generate_split_dilution_report(
     high_samples = [
         s
         for s in batch.samples
-        if s.sample_type == SampleType.UNKNOWN
+        if not getattr(s, "excluded", False)
+        and s.sample_type == SampleType.UNKNOWN
         and s.dilution_factor > 1.0
         and (not exclude_washes or "lavado" not in (s.sample_name or "").lower())
     ]
     low_samples = [
         s
         for s in batch.samples
-        if s.sample_type == SampleType.UNKNOWN
+        if not getattr(s, "excluded", False)
+        and s.sample_type == SampleType.UNKNOWN
         and s.dilution_factor <= 1.0
         and (not exclude_washes or "lavado" not in (s.sample_name or "").lower())
     ]
@@ -941,7 +963,7 @@ def generate_split_dilution_report(
     rows_high = []
     for s in high_samples:
         row = {
-            "Muestra": s.sample_name or s.sample_id,
+            "Muestra": s.display_name,
             "Archivo": s.data_file,
             "Factor Dilución": s.dilution_factor,
         }
@@ -956,7 +978,7 @@ def generate_split_dilution_report(
     rows_low = []
     for s in low_samples:
         row = {
-            "Muestra": s.sample_name or s.sample_id,
+            "Muestra": s.display_name,
             "Archivo": s.data_file,
             "Factor Dilución": s.dilution_factor,
         }
@@ -968,13 +990,13 @@ def generate_split_dilution_report(
     df_low = pd.DataFrame(rows_low)
 
     # Sheet 3 DataFrame: Reporte Unificado
-    high_map = {s.sample_name: s for s in high_samples}
-    low_map = {s.sample_name: s for s in low_samples}
+    high_map = {s.display_name: s for s in high_samples}
+    low_map = {s.display_name: s for s in low_samples}
 
     # Distinct sample names preserving appearance order
     all_names = []
     for s in high_samples + low_samples:
-        name = s.sample_name or s.sample_id
+        name = s.display_name
         if name not in all_names:
             all_names.append(name)
 
@@ -1036,7 +1058,8 @@ def export_split_dilution_report(
         high_samples = [
             s.sample_id
             for s in batch.samples
-            if s.sample_type == SampleType.UNKNOWN
+            if not getattr(s, "excluded", False)
+            and s.sample_type == SampleType.UNKNOWN
             and s.dilution_factor > 1.0
             and (not exclude_washes or "lavado" not in (s.sample_name or "").lower())
         ]
@@ -1044,7 +1067,8 @@ def export_split_dilution_report(
         low_samples = [
             s.sample_id
             for s in batch.samples
-            if s.sample_type == SampleType.UNKNOWN
+            if not getattr(s, "excluded", False)
+            and s.sample_type == SampleType.UNKNOWN
             and s.dilution_factor <= 1.0
             and (not exclude_washes or "lavado" not in (s.sample_name or "").lower())
         ]

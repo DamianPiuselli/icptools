@@ -48,9 +48,11 @@ class QCEvaluator:
         self.dup_rpd_max = dup_rpd_max
 
     def evaluate_is_recoveries(self) -> List[QCEvaluationResult]:
-        """Evaluates internal standard recoveries for all samples."""
+        """Evaluates internal standard recoveries for all non-excluded samples."""
         results = []
         for sample in self.batch.samples:
+            if getattr(sample, "excluded", False):
+                continue
             for is_name, rec in sample.is_recovery.items():
                 status = "PASS" if (self.is_min <= rec <= self.is_max) else "FAIL"
                 results.append(
@@ -74,7 +76,7 @@ class QCEvaluator:
         """Evaluates QC check standards (CCV, ICV, CRM) against expected concentrations."""
         results = []
         for sample in self.batch.samples:
-            if sample.sample_type != SampleType.QC:
+            if getattr(sample, "excluded", False) or sample.sample_type != SampleType.QC:
                 continue
 
             is_crm = "crm" in (sample.sample_name or "").lower() or "crm" in (sample.sample_id).lower()
@@ -111,6 +113,8 @@ class QCEvaluator:
         """Evaluates analytical or field duplicates (DUP) calculating % RPD."""
         results = []
         for sample in self.batch.samples:
+            if getattr(sample, "excluded", False):
+                continue
             is_dup = (
                 sample.sample_type == SampleType.DUPLICATE
                 or "dup" in (sample.sample_name or "").lower()
@@ -167,6 +171,8 @@ class QCEvaluator:
         """Evaluates matrix spikes (SPIKE / MS) calculating % Spike Recovery."""
         results = []
         for sample in self.batch.samples:
+            if getattr(sample, "excluded", False):
+                continue
             if sample.sample_type != SampleType.SPIKE and not sample.spike_concentrations:
                 continue
 

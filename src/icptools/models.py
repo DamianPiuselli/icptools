@@ -88,6 +88,16 @@ class Sample:
     comment: Optional[str] = None
     level: Optional[float] = None
 
+    # Non-destructive exclusions & client display mapping
+    excluded: bool = False
+    exclusion_reason: Optional[str] = None
+    client_name: Optional[str] = None
+
+    @property
+    def display_name(self) -> str:
+        """Returns preferred client-facing label without overwriting raw identifiers."""
+        return self.client_name or self.sample_name or self.sample_id
+
 
 @dataclass
 class StandardMix:
@@ -114,8 +124,11 @@ class Batch:
     # Maps an analyte name to a list of specific sample identifiers used as calibration standards
     analyte_calibration_standards: Dict[str, List[str]] = field(default_factory=dict)
 
-    # Optional mapping for analyte-specific regression weighting (e.g. 'none', '1/x')
+    # Optional mapping for analyte-specific regression weighting (e.g. 'none', '1/x', '1/x^2')
     analyte_weightings: Dict[str, str] = field(default_factory=dict)
+
+    # Non-destructive per-analyte excluded calibration points
+    excluded_cal_points: Dict[str, List[str]] = field(default_factory=dict)
 
     def add_sample(self, sample: Sample):
         self.samples.append(sample)
@@ -126,11 +139,68 @@ class Batch:
             self.analyte_to_is[analyte.name] = internal_standard_name
 
     def get_sample(self, identifier: str) -> Optional[Sample]:
-        """Finds a sample by sample_id, sample_name, or data_file."""
+        """Finds a sample by sample_id, sample_name, data_file, or client_name."""
         for s in self.samples:
-            if s.sample_id == identifier or s.sample_name == identifier or s.data_file == identifier:
+            if (
+                s.sample_id == identifier
+                or s.sample_name == identifier
+                or s.data_file == identifier
+                or s.client_name == identifier
+            ):
                 return s
         return None
+
+    def exclude_sample(self, identifier: str, reason: Optional[str] = None) -> None:
+        """Non-destructively excludes a sample from calibration, QC, and reporting."""
+        sample = self.get_sample(identifier)
+        if sample is None:
+            raise KeyError(f"Sample '{identifier}' not found in batch '{self.name}'.")
+        sample.excluded = True
+        sample.exclusion_reason = reason
+
+    def include_sample(self, identifier: str) -> None:
+        """Re-includes a previously excluded sample."""
+        sample = self.get_sample(identifier)
+        if sample is None:
+            raise KeyError(f"Sample '{identifier}' not found in batch '{self.name}'.")
+        sample.excluded = False
+        sample.exclusion_reason = None
+
+    def exclude_calibration_point(self, analyte: str, sample_identifier: str) -> None:
+        """Non-destructively excludes a single calibration point for a given analyte."""
+        sample = self.get_sample(sample_identifier)
+        canonical_id = sample.sample_id if sample is not None else sample_identifier
+        pts = self.excluded_cal_points.setdefault(analyte, [])
+        if canonical_id not in pts:
+            pts.append(canonical_id)
+
+    def include_calibration_point(self, analyte: str, sample_identifier: str) -> None:
+        """Re-includes a previously excluded calibration point for a given analyte."""
+        pts = self.excluded_cal_points.get(analyte)
+        if not pts:
+            return
+        sample = self.get_sample(sample_identifier)
+        to_remove = {sample_identifier}
+        if sample is not None:
+            to_remove.add(sample.sample_id)
+        self.excluded_cal_points[analyte] = [p for p in pts if p not in to_remove]
+        if not self.excluded_cal_points[analyte]:
+            del self.excluded_cal_points[analyte]
+
+    def reset_exclusions(self) -> None:
+        """Clears all sample and calibration-point exclusions."""
+        for s in self.samples:
+            s.excluded = False
+            s.exclusion_reason = None
+        self.excluded_cal_points.clear()
+
+    def set_client_name(self, identifier: str, client_name: Optional[str]) -> None:
+        """Assigns a client-facing sample name while preserving raw instrument identifiers."""
+        sample = self.get_sample(identifier)
+        if sample is None:
+            raise KeyError(f"Sample '{identifier}' not found in batch '{self.name}'.")
+        cleaned = client_name.strip() if client_name is not None and client_name.strip() else None
+        sample.client_name = cleaned
 
     def assign_calibration(self, analyte: str, standards: Dict[str, float], internal_standard: Optional[str] = None):
         """

@@ -22,7 +22,7 @@ Roadmap for evolving **icptools** from a script-first ICP-MS/ICP-OES processing 
   - *Scope:* Spec in `docs/specs/`; fix `weighting="1/x"` to use true variance weighting ($w_i = 1/\sqrt{x_i}$ in `np.polyfit`, minimizing $\sum \frac{1}{x_i}(y_i - \hat{y}_i)^2$) and add explicit `weighting="1/x^2"` ($w_i = 1/x_i$); add regression diagnostics (`residuals`, `pct_re`, `see`, `max_std_conc`, `min_std_conc`, `bec`) and blank-based LoD/LoQ estimator ($3\sigma/m$, $10\sigma/m$); emit live native Excel WLS formulas verified against Python via headless LibreOffice.
   - *Acceptance:* LibreOffice-evaluated Excel cells match Python for `none`, `blank_offset`, `1/x`, and `1/x^2`; existing `tests/golden/` unchanged; `make check` passes.
 
-- [ ] **PR 1.2 — Non-Destructive Exclusions, Client Name Mapping & Structured Diagnostics** (`feat/exclusions-and-diagnostics`)
+- [x] **PR 1.2 — Non-Destructive Exclusions, Client Name Mapping & Structured Diagnostics** (`feat/exclusions-and-diagnostics`)
   - *Depends on:* Phase 0 *(can run in parallel with PR 1.1)*
   - *Scope:* Spec in `docs/specs/`; add `Sample.excluded: bool = False`, `Sample.client_name: Optional[str] = None`, and `Batch.excluded_cal_points: Dict[str, List[str]]`; create `src/icptools/diagnostics.py` (strict `mypy`) emitting structured ICP-MS alerts (ISTD recovery drift/suppression, high CPS RSD, calibrator `%RE > 15%`, over-range `> Max Std`, significant `MBLK` vs. LoQ, unpaired duplicates).
   - *Acceptance:* Excluded samples/standards are preserved for audit while omitted from fits/reports; `tests/golden/` unchanged; `make check` passes.
