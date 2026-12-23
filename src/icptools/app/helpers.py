@@ -4,7 +4,9 @@ Provides in-memory loaders, self-contained demo datasets, contextual action cues
 table bridges, and export dispatchers.
 """
 
+import copy
 import io
+import re
 from dataclasses import dataclass
 from typing import Any, Dict, List, Literal, Optional, Tuple, Union
 
@@ -12,10 +14,10 @@ import numpy as np
 import pandas as pd
 
 from ..calibration import estimate_instrumental_lod_loq
-from ..models import Batch, SampleMatrix, SampleType
+from ..models import Batch, Sample, SampleMatrix, SampleType, StandardMix
 from ..multidilution import export_multidilution_bytes, select_optimal_dilution
 from ..parsers.agilent import apply_calibration_table, parse_agilent_calibration, parse_agilent_counts
-from ..parsers.generic import list_excel_sheets, parse_generic_counts
+from ..parsers.generic import detect_delimiter, list_excel_sheets, parse_generic_counts, read_raw_table
 from ..parsers.prep import apply_sample_prep
 from ..pipeline import Processor
 from ..profiles.recipe import RunRecipe, SampleOverride
@@ -669,6 +671,7 @@ def build_samples_editor_df(batch: Batch) -> pd.DataFrame:
                 "Sample ID": str(s.sample_id),
                 "Client Name": str(s.client_name or ""),
                 "Type": str(s.sample_type.value),
+                "Level": float(s.level) if s.level is not None else None,
                 "Matrix": str(s.matrix.value),
                 "Prep Group": str(s.prep_group or ""),
                 "Mass (g)": float(s.mass),
@@ -704,6 +707,8 @@ def extract_sample_overrides_from_df(
         stype_raw = str(row.get("Type", "") or "").strip()
         matrix_raw = str(row.get("Matrix", "") or "").strip()
 
+        raw_lvl = row.get("Level")
+        level_val = float(raw_lvl) if raw_lvl is not None and pd.notna(raw_lvl) else None
         mass_val = float(row["Mass (g)"]) if pd.notna(row.get("Mass (g)")) and float(row["Mass (g)"]) > 0 else None
         hum_val = (
             float(row["% Humidity"])
@@ -719,6 +724,7 @@ def extract_sample_overrides_from_df(
                 excluded=is_excl if is_excl else None,
                 client_name=client_raw or None,
                 sample_type=stype_raw or None,
+                level=level_val,
                 matrix=matrix_raw or None,
                 prep_group=prep_raw or None,
                 mass=mass_val,
@@ -729,6 +735,311 @@ def extract_sample_overrides_from_df(
             )
         )
     return excluded_ids, overrides
+
+
+def get_calibration_standards(batch: Batch) -> List[Sample]:
+    """Returns non-excluded ``BLANK``/``STANDARD`` samples ordered by ``(level, sequence_index)``."""
+    indexed = [
+        (idx, s)
+        for idx, s in enumerate(batch.samples)
+        if not s.excluded and s.sample_type in (SampleType.BLANK, SampleType.STANDARD)
+    ]
+    indexed.sort(key=lambda pair: (float(pair[1].level) if pair[1].level is not None else float("inf"), pair[0]))
+    return [s for _, s in indexed]
+
+
+def extract_calibration_concentrations_from_batch(batch: Batch) -> Dict[str, Dict[str, float]]:
+    """Captures quantitative ``known_concentrations`` from active ``BLANK``/``STANDARD`` samples."""
+    quant_names = {a_name for a_name, a in batch.analytes.items() if not a.is_internal_standard}
+    out: Dict[str, Dict[str, float]] = {}
+    for s in get_calibration_standards(batch):
+        cmap = {k: float(v) for k, v in s.known_concentrations.items() if (k in quant_names or not quant_names)}
+        if cmap:
+            out[str(s.sample_id)] = cmap
+    return out
+
+
+def build_calibration_matrix_df(batch: Batch) -> pd.DataFrame:
+    """Builds an editable Analyte × Standard calibration matrix (values in ug/L; blank = NaN)."""
+    quant_analytes = [name for name, a in batch.analytes.items() if not a.is_internal_standard]
+    stds = get_calibration_standards(batch)
+    rows: List[Dict[str, Any]] = []
+    for analyte_name in quant_analytes:
+        row: Dict[str, Any] = {"Analyte": str(analyte_name)}
+        for s in stds:
+            val = s.known_concentrations.get(analyte_name)
+            row[str(s.sample_id)] = float(val) if val is not None else None
+        rows.append(row)
+    cols = ["Analyte"] + [str(s.sample_id) for s in stds]
+    return pd.DataFrame(rows, columns=cols)
+
+
+def extract_calibration_matrix_from_df(
+    batch: Batch,
+    edited_df: pd.DataFrame,
+) -> Dict[str, Dict[str, float]]:
+    """Converts an edited Analyte × Standard DataFrame into ``{sample_id: {analyte: conc_ug_L}}``."""
+    result: Dict[str, Dict[str, float]] = {}
+    if edited_df is None or edited_df.empty or "Analyte" not in edited_df.columns:
+        return result
+    std_cols = [c for c in edited_df.columns if str(c) != "Analyte"]
+    for col in std_cols:
+        sid = str(col)
+        if batch.get_sample(sid) is None:
+            continue
+        conc_map: Dict[str, float] = {}
+        for _, row in edited_df.iterrows():
+            analyte_name = str(row.get("Analyte", "")).strip()
+            if not analyte_name:
+                continue
+            raw_val = row.get(col)
+            if raw_val is None or pd.isna(raw_val) or str(raw_val).strip() == "":
+                continue
+            fval = float(raw_val)
+            if fval < 0.0:
+                raise ValueError(f"Calibration concentration for '{analyte_name}' in '{sid}' must be >= 0.0.")
+            conc_map[analyte_name] = fval
+        if conc_map:
+            result[sid] = conc_map
+    return result
+
+
+def build_analyte_method_df(
+    batch: Batch,
+    default_weighting: str,
+    instrument_loqs: Dict[str, float],
+) -> pd.DataFrame:
+    """Builds a bulk editable analyte method table (ISTD, weighting override, and LoQ)."""
+    del default_weighting
+    rows: List[Dict[str, Any]] = []
+    for name, a in batch.analytes.items():
+        if a.is_internal_standard:
+            continue
+        rows.append(
+            {
+                "Analyte": str(name),
+                "Element": str(a.element),
+                "Gas Mode": str(a.gas_mode or "—"),
+                "Assigned ISTD": str(batch.analyte_to_is.get(name, "(None)")),
+                "Weighting": str(batch.analyte_weightings.get(name, "(default)")),
+                "LoQ (ug/L)": float(instrument_loqs.get(name, 0.1)),
+            }
+        )
+    return pd.DataFrame(rows)
+
+
+def extract_analyte_method_from_df(
+    edited_df: pd.DataFrame,
+) -> Tuple[Dict[str, str], Dict[str, str], Dict[str, float]]:
+    """Extracts ``(analyte_to_is, analyte_weightings, instrument_loqs)`` from the bulk method table."""
+    analyte_to_is: Dict[str, str] = {}
+    analyte_weightings: Dict[str, str] = {}
+    instrument_loqs: Dict[str, float] = {}
+    if edited_df is None or edited_df.empty:
+        return analyte_to_is, analyte_weightings, instrument_loqs
+
+    for _, row in edited_df.iterrows():
+        analyte = str(row.get("Analyte", "")).strip()
+        if not analyte:
+            continue
+        istd = str(row.get("Assigned ISTD", "(None)") or "(None)").strip()
+        if istd and istd != "(None)":
+            analyte_to_is[analyte] = istd
+        wt = str(row.get("Weighting", "(default)") or "(default)").strip()
+        if wt and wt != "(default)":
+            analyte_weightings[analyte] = wt
+        raw_loq = row.get("LoQ (ug/L)")
+        if raw_loq is not None and pd.notna(raw_loq):
+            instrument_loqs[analyte] = max(0.0, float(raw_loq))
+    return analyte_to_is, analyte_weightings, instrument_loqs
+
+
+def _lookup_stock_concentration(stock: Dict[str, float], element: str, analyte_name: str) -> Optional[float]:
+    if analyte_name in stock:
+        return float(stock[analyte_name])
+    if element in stock:
+        return float(stock[element])
+    lower_map = {k.strip().lower(): float(v) for k, v in stock.items()}
+    if analyte_name.strip().lower() in lower_map:
+        return lower_map[analyte_name.strip().lower()]
+    if element.strip().lower() in lower_map:
+        return lower_map[element.strip().lower()]
+    return None
+
+
+def build_standard_mix_matrix(
+    batch: Batch,
+    mix: StandardMix,
+    levels: Dict[str, float],
+    *,
+    mode: Literal["nominal", "dilution"] = "nominal",
+    reference_element: Optional[str] = None,
+) -> Dict[str, Dict[str, float]]:
+    """
+    Computes a full ``{sample_id: {analyte_name: conc_ug_L}}`` matrix from a ``StandardMix``.
+
+    - ``mode="nominal"``: ``conc = nominal * (stock[elem] / stock[ref_elem])`` (ug/L), ``0.0`` when ``nominal <= 0``.
+    - ``mode="dilution"``: ``conc = (stock[elem] * 1000.0) / df`` (stock mg/L -> ug/L), ``0.0`` when ``df <= 0``.
+    """
+    ref_elem = reference_element or mix.reference_element
+    ref_stock = 1.0
+    if mode == "nominal" and ref_elem:
+        found_ref = _lookup_stock_concentration(mix.stock_concentrations, ref_elem, ref_elem)
+        if found_ref is not None and found_ref > 0.0:
+            ref_stock = found_ref
+
+    quant_analytes = [(name, a) for name, a in batch.analytes.items() if not a.is_internal_standard]
+    matrix: Dict[str, Dict[str, float]] = {}
+
+    for ident, raw_val in levels.items():
+        val = float(raw_val)
+        sample = batch.get_sample(str(ident))
+        if sample is None:
+            try:
+                lvl_num = float(ident)
+                sample = next((s for s in batch.samples if s.level == lvl_num), None)
+            except ValueError:
+                pass
+        if sample is None:
+            continue
+
+        conc_map: Dict[str, float] = {}
+        for analyte_name, analyte in quant_analytes:
+            stock_val = _lookup_stock_concentration(mix.stock_concentrations, analyte.element, analyte_name)
+            if stock_val is None:
+                continue
+            if val <= 0.0:
+                conc_map[analyte_name] = 0.0
+            elif mode == "dilution":
+                conc_map[analyte_name] = float((stock_val * 1000.0) / val)
+            else:
+                conc_map[analyte_name] = float(val * (stock_val / ref_stock))
+        if conc_map:
+            matrix[str(sample.sample_id)] = conc_map
+    return matrix
+
+
+def _match_header_to_standard_id(header: str, stds: List[Sample]) -> Optional[str]:
+    clean = header.strip()
+    if not clean:
+        return None
+    low = clean.lower()
+    for s in stds:
+        if s.sample_id.strip().lower() == low or (s.sample_name and s.sample_name.strip().lower() == low):
+            return str(s.sample_id)
+    # Try matching "Level N", "L N", "S N", or numeric headers against sample.level
+    m_lvl = re.match(r"^(?:level|lvl|l|s|std)?\s*(\d+(?:\.\d+)?)$", low)
+    if m_lvl:
+        num = float(m_lvl.group(1))
+        for s in stds:
+            if s.level is not None and float(s.level) == num:
+                return str(s.sample_id)
+        for s in stds:
+            if s.sample_name and s.sample_name.strip().lower() == f"s{int(num)}":
+                return str(s.sample_id)
+    return None
+
+
+def _parse_wide_matrix_table(batch: Batch, df: pd.DataFrame) -> Dict[str, Dict[str, float]]:
+    if df is None or df.empty or len(df.columns) < 2:
+        return {}
+    analyte_col: Optional[str] = None
+    for col in df.columns:
+        if str(col).strip().lower() in ("analyte", "element", "name", "isotope"):
+            analyte_col = str(col)
+            break
+    if analyte_col is None:
+        analyte_col = str(df.columns[0])
+
+    stds = get_calibration_standards(batch)
+    quant_by_lower: Dict[str, str] = {}
+    elem_to_quant: Dict[str, List[str]] = {}
+    for a_name, a in batch.analytes.items():
+        if a.is_internal_standard:
+            continue
+        quant_by_lower[a_name.strip().lower()] = a_name
+        elem_to_quant.setdefault(a.element.strip().lower(), []).append(a_name)
+
+    col_to_sid: Dict[Any, str] = {}
+    for col in df.columns:
+        if str(col) == analyte_col:
+            continue
+        matched_sid = _match_header_to_standard_id(str(col), stds)
+        if matched_sid is not None:
+            col_to_sid[col] = matched_sid
+
+    if not col_to_sid:
+        return {}
+
+    result: Dict[str, Dict[str, float]] = {}
+    for _, row in df.iterrows():
+        raw_an = str(row.get(analyte_col, "") or "").strip()
+        if not raw_an:
+            continue
+        low_an = raw_an.lower()
+        targets: List[str] = []
+        if low_an in quant_by_lower:
+            targets = [quant_by_lower[low_an]]
+        elif low_an in elem_to_quant:
+            targets = elem_to_quant[low_an]
+        if not targets:
+            continue
+        for col, sid in col_to_sid.items():
+            raw_val = row.get(col)
+            if raw_val is None or pd.isna(raw_val) or str(raw_val).strip() == "":
+                continue
+            try:
+                fval = float(raw_val)
+            except (TypeError, ValueError):
+                continue
+            if fval < 0.0:
+                continue
+            cmap = result.setdefault(sid, {})
+            for t in targets:
+                cmap[t] = fval
+    return result
+
+
+def parse_calibration_file_to_matrix(
+    batch: Batch,
+    data: bytes,
+    filename: str,
+    *,
+    sheet_name: Union[int, str] = 0,
+) -> Tuple[Dict[str, Dict[str, float]], Dict[str, str]]:
+    """
+    Parses an uploaded calibration table (Agilent ``CAL.xlsx`` or wide CSV/Excel matrix)
+    into ``(calibration_concentrations, analyte_to_is)`` without mutating ``batch``.
+    """
+    ext = filename.lower().rsplit(".", 1)[-1] if "." in filename else ""
+    if ext in ("xlsx", "xls"):
+        resolved_sheet = _resolve_sheet_name(data, filename, sheet_name)
+        batch_copy = copy.deepcopy(batch)
+        quant_names = {a_name for a_name, a in batch_copy.analytes.items() if not a.is_internal_standard}
+        for s in batch_copy.samples:
+            if s.sample_type in (SampleType.BLANK, SampleType.STANDARD):
+                for q in list(s.known_concentrations.keys()):
+                    if q in quant_names:
+                        del s.known_concentrations[q]
+        try:
+            cal_data = parse_agilent_calibration(data, sheet_name=resolved_sheet)
+            apply_calibration_table(batch_copy, cal_data)
+            extracted = extract_calibration_concentrations_from_batch(batch_copy)
+            if extracted:
+                istd_updates = {
+                    a: is_name
+                    for a, is_name in batch_copy.analyte_to_is.items()
+                    if a in batch.analytes and is_name in batch.analytes
+                }
+                return extracted, istd_updates
+        except Exception:
+            pass
+        wide_df = read_raw_table(data, filename=filename, sheet_name=resolved_sheet, header_row=0)
+        return _parse_wide_matrix_table(batch, wide_df), {}
+
+    delim = detect_delimiter(data)
+    wide_df = read_raw_table(data, filename=filename, header_row=0, delimiter=delim)
+    return _parse_wide_matrix_table(batch, wide_df), {}
 
 
 def build_calibration_points_df(batch: Batch, processor: Processor, analyte: str) -> pd.DataFrame:

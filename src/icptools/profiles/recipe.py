@@ -30,6 +30,7 @@ class SampleOverride:
     exclusion_reason: Optional[str] = None
     client_name: Optional[str] = None
     sample_type: Optional[str] = None
+    level: Optional[float] = None
     matrix: Optional[str] = None
     prep_group: Optional[str] = None
     mass: Optional[float] = None
@@ -63,6 +64,7 @@ class RunRecipe:
 
     standard_mix_name: Optional[str] = None
     standard_mix_levels: Dict[str, float] = field(default_factory=dict)
+    calibration_concentrations: Dict[str, Dict[str, float]] = field(default_factory=dict)
 
     instrument_loqs: Dict[str, float] = field(default_factory=dict)
     report_mode: Literal["standard", "split_dilution", "multidilution"] = "standard"
@@ -94,6 +96,12 @@ class RunRecipe:
             raise ValueError(f"Invalid report_mode '{self.report_mode}'. Expected one of {_VALID_REPORT_MODES}.")
         if self.header_row < 0:
             raise ValueError(f"header_row cannot be negative (got {self.header_row}).")
+        for sid, conc_map in self.calibration_concentrations.items():
+            for analyte, val in conc_map.items():
+                if float(val) < 0.0:
+                    raise ValueError(
+                        f"Calibration concentration for '{analyte}' in standard '{sid}' must be >= 0.0 (got {val})."
+                    )
 
     def to_toml(self) -> str:
         lines: List[str] = ["[recipe]"]
@@ -141,6 +149,15 @@ class RunRecipe:
             for lvl in sorted(self.standard_mix_levels):
                 lines.append(f"{_toml_key(lvl)} = {_toml_val(float(self.standard_mix_levels[lvl]))}")
 
+        if self.calibration_concentrations:
+            for sid in sorted(self.calibration_concentrations):
+                conc_map = self.calibration_concentrations[sid]
+                if not conc_map:
+                    continue
+                lines.extend(["", f"[calibration.concentrations.{_toml_key(sid)}]"])
+                for analyte in sorted(conc_map):
+                    lines.append(f"{_toml_key(analyte)} = {_toml_val(float(conc_map[analyte]))}")
+
         if self.instrument_loqs:
             lines.extend(["", "[instrument_loqs]"])
             for a in sorted(self.instrument_loqs):
@@ -175,6 +192,8 @@ class RunRecipe:
                 lines.append(f"client_name = {_toml_val(ov.client_name)}")
             if ov.sample_type is not None:
                 lines.append(f"sample_type = {_toml_val(ov.sample_type)}")
+            if ov.level is not None:
+                lines.append(f"level = {_toml_val(float(ov.level))}")
             if ov.matrix is not None:
                 lines.append(f"matrix = {_toml_val(ov.matrix)}")
             if ov.prep_group is not None:
@@ -228,6 +247,7 @@ class RunRecipe:
                         ),
                         client_name=str(entry["client_name"]) if entry.get("client_name") is not None else None,
                         sample_type=str(entry["sample_type"]) if entry.get("sample_type") is not None else None,
+                        level=float(entry["level"]) if entry.get("level") is not None else None,
                         matrix=str(entry["matrix"]) if entry.get("matrix") is not None else None,
                         prep_group=str(entry["prep_group"]) if entry.get("prep_group") is not None else None,
                         mass=float(entry["mass"]) if entry.get("mass") is not None else None,
@@ -243,6 +263,13 @@ class RunRecipe:
                         ),
                     )
                 )
+
+        cal_concs_raw = cal.get("concentrations", {})
+        cal_concentrations: Dict[str, Dict[str, float]] = {}
+        if isinstance(cal_concs_raw, dict):
+            for sid, cmap in cal_concs_raw.items():
+                if isinstance(cmap, dict):
+                    cal_concentrations[str(sid)] = {str(a): float(v) for a, v in cmap.items()}
 
         return cls(
             schema_version=str(rec.get("schema_version", "1.0")),
@@ -262,6 +289,7 @@ class RunRecipe:
             analyte_to_is={str(k): str(v) for k, v in cal.get("analyte_to_is", {}).items()},
             standard_mix_name=(str(cal["standard_mix_name"]) if cal.get("standard_mix_name") is not None else None),
             standard_mix_levels={str(k): float(v) for k, v in cal.get("standard_mix_levels", {}).items()},
+            calibration_concentrations=cal_concentrations,
             instrument_loqs={str(k): float(v) for k, v in loqs_raw.items()} if isinstance(loqs_raw, dict) else {},
             report_mode=str(rep.get("mode", "standard")),  # type: ignore[arg-type]
             unit=str(rep["unit"]) if rep.get("unit") is not None else None,
@@ -293,20 +321,7 @@ class RunRecipe:
         """Applies all recipe settings, overrides, exclusions, and calibration mappings deterministically."""
         batch.reset_exclusions()
 
-        if self.analyte_to_is:
-            for a, istd in self.analyte_to_is.items():
-                if a in batch.analytes and istd in batch.analytes:
-                    batch.analyte_to_is[a] = istd
-
-        if self.analyte_weightings:
-            batch.analyte_weightings = dict(self.analyte_weightings)
-
-        if self.standard_mix_name and self.standard_mix_levels:
-            mix = get_standard_mix(self.standard_mix_name, custom_mixes=custom_mixes)
-            if mix is None:
-                raise ValueError(f"Unknown standard mix '{self.standard_mix_name}'.")
-            batch.apply_standard_mix(mix, levels=self.standard_mix_levels)
-
+        # Apply sample overrides BEFORE calibration so reclassified sample_type and level take effect first
         type_by_val = {t.value.upper(): t for t in SampleType}
         matrix_by_val = {m.value.lower(): m for m in SampleMatrix}
         for ov in self.sample_overrides:
@@ -317,6 +332,8 @@ class RunRecipe:
                 sample.client_name = ov.client_name
             if ov.sample_type is not None and ov.sample_type.upper() in type_by_val:
                 sample.sample_type = type_by_val[ov.sample_type.upper()]
+            if ov.level is not None:
+                sample.level = float(ov.level)
             if ov.matrix is not None and ov.matrix.lower() in matrix_by_val:
                 sample.matrix = matrix_by_val[ov.matrix.lower()]
             if ov.prep_group is not None:
@@ -337,6 +354,39 @@ class RunRecipe:
             elif ov.excluded is False:
                 sample.excluded = False
                 sample.exclusion_reason = None
+
+        if self.analyte_to_is:
+            for a, istd in self.analyte_to_is.items():
+                if a in batch.analytes and istd in batch.analytes:
+                    batch.analyte_to_is[a] = istd
+
+        if self.analyte_weightings:
+            batch.analyte_weightings = dict(self.analyte_weightings)
+
+        if self.standard_mix_name and self.standard_mix_levels:
+            mix = get_standard_mix(self.standard_mix_name, custom_mixes=custom_mixes)
+            if mix is None:
+                raise ValueError(f"Unknown standard mix '{self.standard_mix_name}'.")
+            batch.apply_standard_mix(mix, levels=self.standard_mix_levels)
+
+        if self.calibration_concentrations:
+            quant_names = {a_name for a_name, a in batch.analytes.items() if not a.is_internal_standard}
+            # Clear prior calibration concentrations ONLY on BLANK/STANDARD rows (never touch QC/CCV/CRM/SPIKE)
+            for s in batch.samples:
+                if s.sample_type in (SampleType.BLANK, SampleType.STANDARD):
+                    for qname in list(s.known_concentrations.keys()):
+                        if qname in quant_names or not quant_names:
+                            del s.known_concentrations[qname]
+            for sid, conc_map in self.calibration_concentrations.items():
+                sample = batch.get_sample(sid)
+                if sample is None:
+                    continue
+                for analyte_name, val in conc_map.items():
+                    sample.known_concentrations[analyte_name] = float(val)
+                if sample.sample_type == SampleType.UNKNOWN and conc_map:
+                    sample.sample_type = (
+                        SampleType.BLANK if all(float(v) == 0.0 for v in conc_map.values()) else SampleType.STANDARD
+                    )
 
         for sid in self.excluded_samples:
             sample = batch.get_sample(sid)
@@ -383,6 +433,13 @@ class RunRecipe:
                         client_name=s.client_name,
                     )
                 )
+        quant_names = {a_name for a_name, a in batch.analytes.items() if not a.is_internal_standard}
+        cal_concentrations: Dict[str, Dict[str, float]] = {}
+        for s in batch.samples:
+            if not s.excluded and s.sample_type in (SampleType.BLANK, SampleType.STANDARD):
+                cmap = {k: float(v) for k, v in s.known_concentrations.items() if (k in quant_names or not quant_names)}
+                if cmap:
+                    cal_concentrations[s.sample_id] = cmap
         return cls(
             batch_name=batch.name,
             report_title=report_title,
@@ -392,6 +449,7 @@ class RunRecipe:
             default_weighting=processor.weighting if processor is not None else "blank_offset",
             analyte_weightings=dict(batch.analyte_weightings),
             analyte_to_is=dict(batch.analyte_to_is),
+            calibration_concentrations=cal_concentrations,
             instrument_loqs=dict(instrument_loqs or {}),
             report_mode=report_mode,
             unit=unit,

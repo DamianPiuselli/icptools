@@ -4,7 +4,7 @@
 
 ## `LabProfile.toml` (Reusable Laboratory Configuration)
 
-A `LabProfile` stores reusable defaults across batches: lab branding, default weighting, preferred ISTD pairings (matched by analyte name or element symbol), default instrumental LoQs ($\mu\text{g/L}$), QA/QC limits, and custom `StandardMix` stocks.
+A `LabProfile` stores reusable defaults across batches: lab branding, default weighting, preferred ISTD pairings (matched by analyte name or element symbol), per-analyte weighting overrides (`[analyte_weightings]`), default instrumental LoQs ($\mu\text{g/L}$), split-dilution analyte groups (`[analyte_groups]`), reusable calibration tables (`[calibration_table.<level>]` in $\mu\text{g/L}$), QA/QC limits, and custom `StandardMix` stocks.
 
 See [`examples/profiles/example_lab_profile.toml`](../examples/profiles/example_lab_profile.toml):
 
@@ -12,8 +12,30 @@ See [`examples/profiles/example_lab_profile.toml`](../examples/profiles/example_
 from icptools import LabProfile, QCLimits, StandardMix
 
 profile = LabProfile.from_toml("examples/profiles/example_lab_profile.toml")
-profile.apply_istd_preferences(batch)
+
+# Apply ISTDs, per-analyte weightings, and infer calibration levels in one call
+matched = profile.apply_to_batch(batch, overwrite_calibration=False)
+print("Matched standards:", matched)
+
+# First-run capture: snapshot a configured Batch/Processor into a reusable LabProfile
+saved_profile = LabProfile.from_batch(
+    batch,
+    proc,
+    name="Environmental & Trace Metals Laboratory",
+    short_name="ETML",
+    instrument_loqs=loqs,
+    high_analytes=["Na23", "Mg24", "K39", "Ca44"],
+    low_analytes=["Cr52", "Cu63", "As75", "Pb208"],
+    key_istd_by_element=True,
+)
+saved_profile.save_toml("my_lab_profile.toml")
 ```
+
+When applying a saved `calibration_table`, `apply_calibration_table()` uses a 4-tier inference cascade:
+1. `sample.level` (canonical numeric key, `"Level <n>"`, `"L<n>"`, `"S<n>"`).
+2. Exact case-insensitive match of `sample_id` or `sample_name`.
+3. `BLANK` samples matching an all-zero level key, or trailing digits matching a numeric key.
+4. Positional fallback only if Tiers 1–3 find zero matches and the standard count equals the profile key count.
 
 ---
 
@@ -37,12 +59,12 @@ if mix is not None:
 
 ## `RunRecipe.toml` & `process_run.py` Code Generator
 
-A `RunRecipe` captures every analyst decision for one batch (parser settings, sample exclusions, client names, prep overrides, per-analyte weightings, ISTD mappings, excluded calibration points, LoQs, report mode, QC limits, and audit notes) and replays it deterministically:
+A `RunRecipe` captures every analyst decision for one batch—parser settings, sample overrides (including editable `SampleOverride.level`), sample exclusions, client names, prep overrides, per-analyte weightings, ISTD mappings, **full per-standard calibration concentrations (`[calibration.concentrations."<sample_id>"]`)**, excluded calibration points, LoQs, report mode, QC limits, and audit notes—so manual or profile-derived calibrations replay identically even without `CAL.xlsx`:
 
 ```python
 from icptools import RunRecipe
 
-# Capture from a processed batch
+# Capture from a processed batch (automatically records calibration_concentrations)
 recipe = RunRecipe.from_batch(
     batch,
     proc,
@@ -54,7 +76,7 @@ recipe = RunRecipe.from_batch(
 )
 recipe.save_toml("run_recipe.toml")
 
-# Generate a co-locatable executable Python script
+# Generate a co-locatable executable Python script (pass cal_filename=None if no CAL.xlsx was used)
 script_text = recipe.generate_python_script(
     counts_filename="FQ_COUNTS.xlsx",
     cal_filename="CAL.xlsx",

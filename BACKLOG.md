@@ -68,3 +68,12 @@ Roadmap for evolving **icptools** from a script-first ICP-MS/ICP-OES processing 
   - *Depends on:* PR 3.2
   - *Scope:* Add `web/index.html` (`@stlite/browser@1.13.0`, Light/Dark boot banner), `scripts/build_wasm_site.py` (wheel build + `__BUILD_ID__` cache busting), and `.github/workflows/pages.yml`; audit PyArrow/JSON WASM serialization (native Python scalars in DataFrame metadata).
   - *Acceptance:* `build_wasm_site.py` builds a valid `_site/` bundle and all core/app smoke tests pass; `make check` passes.
+
+---
+
+## Phase 5: ICP-MS Native Calibration Setup & Method Profiles
+
+- [x] **PR 5.1 — Dedicated Calibration Setup Matrix, Reusable `LabProfile` Calibration Tables & Full `RunRecipe` Reproducibility** (`feat/calibration-setup-and-lab-profile`)
+  - *Depends on:* PR 2.1, PR 3.2
+  - *Scope:* Spec in `docs/specs/PR_5_1_calibration_setup_and_lab_profile.md`; extend `LabProfile` with `analyte_weightings`, `high_analytes`/`low_analytes`/`high_units`/`low_units`, reusable `calibration_table`, 4-tier `apply_calibration_table()` inference, `apply_to_batch()`, and `from_batch()`; extend `RunRecipe` with `SampleOverride.level` and `calibration_concentrations` for full calibration reproducibility without `CAL.xlsx`; upgrade workbench to 7 tabs with dedicated `Calibration setup` Analyte × Standard matrix, bulk Analyte Method Table, and first-run `LabProfile.toml` export.
+  - *Acceptance:* Round-trip `LabProfile` and `RunRecipe` replay (including `cal_filename=None` generated scripts) match imperative processing; all 3 demos render all 7 tabs cleanly; `make check` and `make build-wasm` pass.

@@ -29,23 +29,31 @@ from icptools.app.guidance import (
 from icptools.app.helpers import (
     DemoBundle,
     DemoKey,
+    build_analyte_method_df,
+    build_calibration_matrix_df,
     build_calibration_points_df,
     build_client_preview_df,
     build_demo_dataset,
     build_samples_editor_df,
+    build_standard_mix_matrix,
     evaluate_calibration_cue,
     evaluate_istd_cue,
     evaluate_overrange_cue,
     export_html_bytes,
     export_script_text,
     export_workbook_bytes,
+    extract_analyte_method_from_df,
+    extract_calibration_concentrations_from_batch,
+    extract_calibration_matrix_from_df,
     extract_sample_overrides_from_df,
+    get_calibration_standards,
     load_batch_from_bytes,
+    parse_calibration_file_to_matrix,
     suggest_loqs_from_blanks,
 )
 from icptools.calibration import VALID_WEIGHTINGS
 from icptools.diagnostics import diagnostics_to_dataframe, run_diagnostics
-from icptools.models import SampleMatrix, SampleType
+from icptools.models import SampleMatrix, SampleType, StandardMix
 from icptools.parsers.generic import detect_delimiter, detect_header_row, list_excel_sheets, read_raw_table
 from icptools.profiles.profile import LabProfile, QCLimits
 from icptools.profiles.recipe import RunRecipe, SampleOverride
@@ -59,12 +67,13 @@ from icptools.reporting_html import (
 )
 
 TAB_LABELS: List[str] = [
-    ":material/tune: 0. Method & import",
-    ":material/checklist: 1. Samples, prep & triage",
-    ":material/straighten: 2. Calibration & ISTD",
-    ":material/verified: 3. QA/QC & diagnostics",
-    ":material/table_view: 4. Results, LoQ & dilutions",
-    ":material/download: 5. Export & recipe",
+    ":material/tune: 0. Import",
+    ":material/checklist: 1. Samples & prep",
+    ":material/grid_on: 2. Calibration setup",
+    ":material/straighten: 3. Curves & fit",
+    ":material/verified: 4. QA/QC & diagnostics",
+    ":material/table_view: 5. Results & dilutions",
+    ":material/download: 6. Export & profile",
 ]
 
 st.set_page_config(
@@ -164,6 +173,9 @@ def _init_defaults() -> None:
         st.session_state["sample_overrides"] = []
         st.session_state["standard_mix_name"] = None
         st.session_state["standard_mix_levels"] = {}
+        st.session_state["calibration_concentrations"] = {}
+        st.session_state["cal_editor_nonce"] = 0
+        st.session_state["method_editor_nonce"] = 0
         st.session_state["instrument_loqs"] = {}
         st.session_state["report_mode"] = "standard"
         st.session_state["unit"] = None
@@ -177,7 +189,9 @@ def _init_defaults() -> None:
         st.session_state["notes"] = ""
         st.session_state["qc_limits"] = QCLimits()
         st.session_state["lab_name"] = "ICP-MS / ICP-OES Laboratory"
+        st.session_state["lab_short_name"] = ""
         st.session_state["active_profile"] = None
+        st.session_state["_loaded_profile_sig"] = None
         st.session_state["uploader_nonce"] = 0
 
 
@@ -196,6 +210,9 @@ def _apply_recipe_to_state(recipe: RunRecipe) -> None:
     st.session_state["sample_overrides"] = list(recipe.sample_overrides)
     st.session_state["standard_mix_name"] = recipe.standard_mix_name
     st.session_state["standard_mix_levels"] = dict(recipe.standard_mix_levels)
+    st.session_state["calibration_concentrations"] = {k: dict(v) for k, v in recipe.calibration_concentrations.items()}
+    st.session_state["cal_editor_nonce"] = int(st.session_state.get("cal_editor_nonce", 0)) + 1
+    st.session_state["method_editor_nonce"] = int(st.session_state.get("method_editor_nonce", 0)) + 1
     st.session_state["instrument_loqs"] = dict(recipe.instrument_loqs)
     st.session_state["report_mode"] = recipe.report_mode
     st.session_state["unit"] = recipe.unit
@@ -232,6 +249,8 @@ def _reset_home() -> None:
     st.session_state["prep_bytes"] = None
     st.session_state["prep_name"] = None
     st.session_state["active_profile"] = None
+    st.session_state["_loaded_profile_sig"] = None
+    st.session_state["lab_short_name"] = ""
     st.session_state["uploader_nonce"] = int(st.session_state.get("uploader_nonce", 0)) + 1
     st.session_state.pop("active_tab", None)
     st.session_state.pop("_pending_tab", None)
@@ -279,7 +298,16 @@ def _render_step_nav(current_idx: int) -> None:
                     st.rerun()
 
 
-def _build_current_recipe(batch_name: str) -> RunRecipe:
+def _build_current_recipe(
+    batch_name: str,
+    *,
+    effective_cal_concs: Optional[Dict[str, Dict[str, float]]] = None,
+) -> RunRecipe:
+    cal_concs = (
+        {k: dict(v) for k, v in st.session_state["calibration_concentrations"].items()}
+        if st.session_state["calibration_concentrations"]
+        else ({k: dict(v) for k, v in effective_cal_concs.items()} if effective_cal_concs else {})
+    )
     return RunRecipe(
         batch_name=batch_name,
         parser_mode=st.session_state["parser_mode"],
@@ -297,6 +325,7 @@ def _build_current_recipe(batch_name: str) -> RunRecipe:
         analyte_to_is=dict(st.session_state["analyte_to_is"]),
         standard_mix_name=st.session_state["standard_mix_name"],
         standard_mix_levels=dict(st.session_state["standard_mix_levels"]),
+        calibration_concentrations=cal_concs,
         instrument_loqs=dict(st.session_state["instrument_loqs"]),
         report_mode=st.session_state["report_mode"],
         unit=st.session_state["unit"],
@@ -421,20 +450,35 @@ def _render_sidebar() -> None:
                 help=FIELD_HELP["lab_profile_upload"],
             )
             if up_profile is not None:
-                try:
-                    prof = LabProfile.from_toml_text(up_profile.getvalue().decode("utf-8"), source_name=up_profile.name)
-                    st.session_state["active_profile"] = prof
-                    st.session_state["lab_name"] = prof.name
-                    st.session_state["default_weighting"] = prof.default_weighting
-                    st.session_state["qc_limits"] = prof.qc_limits
-                    if prof.default_loqs:
-                        st.session_state["instrument_loqs"] = {
-                            **prof.default_loqs,
-                            **st.session_state["instrument_loqs"],
-                        }
-                    st.success(f"Loaded profile: {prof.name}")
-                except Exception as exc:
-                    st.error(f"Invalid LabProfile TOML: {exc}")
+                raw_prof = up_profile.getvalue()
+                prof_sig = f"{up_profile.name}:{len(raw_prof)}:{hashlib.sha256(raw_prof).hexdigest()}"
+                if prof_sig != st.session_state.get("_loaded_profile_sig"):
+                    try:
+                        prof = LabProfile.from_toml_text(raw_prof.decode("utf-8"), source_name=up_profile.name)
+                        st.session_state["_loaded_profile_sig"] = prof_sig
+                        st.session_state["active_profile"] = prof
+                        st.session_state["lab_name"] = prof.name
+                        st.session_state["lab_short_name"] = prof.short_name or ""
+                        st.session_state["default_weighting"] = prof.default_weighting
+                        st.session_state["qc_limits"] = prof.qc_limits
+                        if prof.analyte_weightings:
+                            st.session_state["analyte_weightings"] = dict(prof.analyte_weightings)
+                        if prof.default_loqs:
+                            st.session_state["instrument_loqs"] = dict(prof.default_loqs)
+                        if prof.high_analytes or prof.low_analytes:
+                            st.session_state["high_analytes"] = list(prof.high_analytes)
+                            st.session_state["low_analytes"] = list(prof.low_analytes)
+                            st.session_state["high_units"] = prof.high_units
+                            st.session_state["low_units"] = prof.low_units
+                        st.session_state["cal_editor_nonce"] = int(st.session_state.get("cal_editor_nonce", 0)) + 1
+                        st.session_state["method_editor_nonce"] = (
+                            int(st.session_state.get("method_editor_nonce", 0)) + 1
+                        )
+                        st.success(f"Loaded profile: {prof.name}")
+                    except Exception as exc:
+                        st.error(f"Invalid LabProfile TOML: {exc}")
+                elif st.session_state.get("active_profile") is not None:
+                    st.caption(f"Active profile: **{st.session_state['active_profile'].name}**")
 
             up_recipe = st.file_uploader(
                 "Restore RunRecipe.toml",
@@ -496,9 +540,9 @@ def _render_landing_page() -> None:
 
     st.space("small")
     st.subheader("How the workbench flows", anchor=False)
-    for row_start in (0, 3):
-        cols = st.columns(3, gap="small")
-        for col, step in zip(cols, WORKFLOW_STEPS[row_start : row_start + 3], strict=True):
+    for row_steps in (WORKFLOW_STEPS[:4], WORKFLOW_STEPS[4:]):
+        cols = st.columns(len(row_steps), gap="small")
+        for col, step in zip(cols, row_steps, strict=True):
             with col:
                 with st.container(border=True, height="stretch"):
                     st.markdown(f"**{step['icon']} {step['title']}**")
@@ -595,6 +639,7 @@ def main() -> None:
     batch = None
     proc = None
     load_error: Optional[str] = None
+    profile_cal_matches: Dict[str, str] = {}
     try:
         batch = load_batch_from_bytes(
             st.session_state["counts_bytes"],
@@ -611,6 +656,15 @@ def main() -> None:
         )
         if active_profile is not None:
             active_profile.apply_istd_preferences(batch)
+            for a_name, wt in active_profile.analyte_weightings.items():
+                if a_name in batch.analytes and a_name not in st.session_state["analyte_weightings"]:
+                    batch.analyte_weightings[a_name] = wt
+            if (
+                not st.session_state["calibration_concentrations"]
+                and st.session_state["cal_bytes"] is None
+                and active_profile.calibration_table
+            ):
+                profile_cal_matches = active_profile.apply_calibration_table(batch, overwrite=False)
         recipe_preview = _build_current_recipe(batch.name)
         proc = recipe_preview.apply_to_batch(batch, process=True, custom_mixes=custom_mixes)
     except Exception as exc:
@@ -647,7 +701,7 @@ def main() -> None:
     _render_context_bar(batch, proc, qc_df, len(alerts), active_profile)
 
     tabs = st.tabs(TAB_LABELS, key="active_tab", on_change="rerun")
-    tab_import, tab_samples, tab_cal, tab_qc, tab_results, tab_export = tabs
+    tab_import, tab_samples, tab_cal_setup, tab_curves, tab_qc, tab_results, tab_export = tabs
 
     # === TAB 0: METHOD & IMPORT ===
     if tab_import.open:
@@ -774,6 +828,7 @@ def main() -> None:
                         "Excluded": st.column_config.CheckboxColumn("Excluded"),
                         "Sample ID": st.column_config.TextColumn("Sample ID", disabled=True),
                         "Type": st.column_config.SelectboxColumn("Type", options=[t.value for t in SampleType]),
+                        "Level": st.column_config.NumberColumn("Level", min_value=0.0, format="%g"),
                         "Matrix": st.column_config.SelectboxColumn("Matrix", options=[m.value for m in SampleMatrix]),
                         "Mass (g)": st.column_config.NumberColumn("Mass (g)", min_value=0.0001, format="%.4f"),
                         "% Humidity": st.column_config.NumberColumn(
@@ -817,43 +872,316 @@ def main() -> None:
                 )
             _render_step_nav(1)
 
-    # === TAB 2: CALIBRATION & ISTD ===
-    if tab_cal.open:
-        with tab_cal:
+    # === TAB 2: CALIBRATION SETUP MATRIX & BULK METHOD TABLE ===
+    if tab_cal_setup.open:
+        with tab_cal_setup:
+            if batch is None or proc is None:
+                st.warning("Load a valid counts file in Tab 0 first.")
+            else:
+                stds = get_calibration_standards(batch)
+                quant_analytes = [name for name, a in batch.analytes.items() if not a.is_internal_standard]
+                istd_names = [name for name, a in batch.analytes.items() if a.is_internal_standard]
+                cal_nonce = int(st.session_state.get("cal_editor_nonce", 0))
+                method_nonce = int(st.session_state.get("method_editor_nonce", 0))
+
+                with st.container(border=True):
+                    st.subheader("Quick-populate calibration matrix")
+                    src_cols = st.columns(3 if active_profile and active_profile.calibration_table else 2, gap="medium")
+
+                    with src_cols[0]:
+                        st.markdown("**A. Upload calibration file (`CAL.xlsx` / CSV)**")
+                        up_cal_tab = st.file_uploader(
+                            "Calibration file (.xlsx, .xls, .csv, .tsv)",
+                            type=["xlsx", "xls", "csv", "tsv"],
+                            key=f"tab2_cal_up_{int(st.session_state['uploader_nonce'])}",
+                            help=FIELD_HELP["cal_file_upload_tab"],
+                        )
+                        if up_cal_tab is not None and st.button(
+                            "Load calibration file into matrix",
+                            key="btn_load_cal_matrix",
+                            icon=":material/upload_file:",
+                            width="stretch",
+                        ):
+                            raw_cal = up_cal_tab.getvalue()
+                            try:
+                                cal_mat, istd_updates = parse_calibration_file_to_matrix(
+                                    batch, raw_cal, up_cal_tab.name
+                                )
+                                if not cal_mat:
+                                    st.warning(
+                                        "No matching standard/analyte concentrations found. "
+                                        "Confirm CalBlk/CalStd types and Levels in Tab 1."
+                                    )
+                                else:
+                                    st.session_state["calibration_concentrations"] = cal_mat
+                                    if istd_updates:
+                                        st.session_state["analyte_to_is"] = {
+                                            **st.session_state["analyte_to_is"],
+                                            **istd_updates,
+                                        }
+                                    if up_cal_tab.name.lower().endswith((".xlsx", ".xls")):
+                                        st.session_state["cal_bytes"] = raw_cal
+                                        st.session_state["cal_name"] = up_cal_tab.name
+                                    st.session_state["cal_editor_nonce"] = cal_nonce + 1
+                                    st.session_state["method_editor_nonce"] = method_nonce + 1
+                                    st.session_state["_pending_toast"] = (
+                                        f"Loaded calibration matrix for {len(cal_mat)} standard(s)."
+                                    )
+                                    st.rerun()
+                            except Exception as exc:
+                                st.error(f"Could not parse calibration file: {exc}")
+
+                    with src_cols[1]:
+                        st.markdown("**B. Generate from `StandardMix`**")
+                        all_mixes: Dict[str, StandardMix] = {**BUILTIN_STANDARD_MIXES}
+                        if active_profile is not None and active_profile.standard_mixes:
+                            all_mixes.update(active_profile.standard_mixes)
+                        mix_keys = list(all_mixes.keys())
+                        cur_mix_key = st.session_state["standard_mix_name"] or mix_keys[0]
+                        sel_mix_key = st.selectbox(
+                            "StandardMix preset",
+                            options=mix_keys,
+                            index=mix_keys.index(cur_mix_key) if cur_mix_key in mix_keys else 0,
+                            key="tab2_mix_select",
+                            help=FIELD_HELP["standard_mix"],
+                        )
+                        mix_mode_lbl = st.radio(
+                            "Input mode",
+                            options=["Nominal (ug/L)", "Stock Dilution Factor"],
+                            horizontal=True,
+                            key="tab2_mix_mode",
+                            help=FIELD_HELP["standard_mix_mode"],
+                        )
+                        mix_mode: Literal["nominal", "dilution"] = (
+                            "dilution" if mix_mode_lbl == "Stock Dilution Factor" else "nominal"
+                        )
+                        if stds:
+                            mix_rows_init = [
+                                {
+                                    "Sample ID": str(s.sample_id),
+                                    "Level": float(s.level) if s.level is not None else None,
+                                    "Value": float(st.session_state["standard_mix_levels"].get(s.sample_id, 0.0)),
+                                }
+                                for s in stds
+                            ]
+                            edited_mix_lvls = st.data_editor(
+                                pd.DataFrame(mix_rows_init),
+                                hide_index=True,
+                                width="stretch",
+                                key=f"tab2_mix_lvls_{cal_nonce}",
+                                column_config={
+                                    "Sample ID": st.column_config.TextColumn("Sample ID", disabled=True),
+                                    "Level": st.column_config.NumberColumn("Level", disabled=True, format="%g"),
+                                    "Value": st.column_config.NumberColumn(
+                                        "DF" if mix_mode == "dilution" else "Nominal (ug/L)",
+                                        min_value=0.0,
+                                        format="%g",
+                                    ),
+                                },
+                            )
+                            if (
+                                st.button(
+                                    "Fill matrix from StandardMix",
+                                    key="btn_fill_mix_matrix",
+                                    icon=":material/auto_fix_high:",
+                                    width="stretch",
+                                )
+                                and sel_mix_key is not None
+                            ):
+                                picked_mix_obj = all_mixes[sel_mix_key]
+                                lvl_map = {
+                                    str(r["Sample ID"]): float(r["Value"])
+                                    for _, r in edited_mix_lvls.iterrows()
+                                    if pd.notna(r.get("Value"))
+                                }
+                                gen_mat = build_standard_mix_matrix(batch, picked_mix_obj, lvl_map, mode=mix_mode)
+                                st.session_state["standard_mix_name"] = sel_mix_key
+                                st.session_state["standard_mix_levels"] = lvl_map
+                                st.session_state["calibration_concentrations"] = gen_mat
+                                st.session_state["cal_editor_nonce"] = cal_nonce + 1
+                                st.session_state["_pending_toast"] = (
+                                    f"Generated matrix from {sel_mix_key} for {len(gen_mat)} standard(s)."
+                                )
+                                st.rerun()
+                        else:
+                            st.info("Classify CalBlk/CalStd samples in Tab 1 to use StandardMix.")
+
+                    if active_profile is not None and active_profile.calibration_table:
+                        with src_cols[2]:
+                            st.markdown("**C. Apply from `LabProfile`**")
+                            st.caption(
+                                f"Profile **{active_profile.name}** defines "
+                                f"**{len(active_profile.calibration_table)}** calibration level(s)."
+                            )
+                            if profile_cal_matches:
+                                st.success(f"Auto-matched **{len(profile_cal_matches)}** standard(s) on load.")
+                            if st.button(
+                                "Apply / Re-infer from LabProfile",
+                                key="btn_apply_profile_cal",
+                                icon=":material/badge:",
+                                width="stretch",
+                            ):
+                                matched = active_profile.apply_calibration_table(batch, overwrite=True)
+                                st.session_state["calibration_concentrations"] = (
+                                    extract_calibration_concentrations_from_batch(batch)
+                                )
+                                st.session_state["cal_editor_nonce"] = cal_nonce + 1
+                                st.session_state["_pending_toast"] = (
+                                    f"Matched {len(matched)} standard(s) from LabProfile."
+                                )
+                                st.rerun()
+
+                st.subheader("1. Calibration concentration matrix (ug/L)")
+                st.caption(FIELD_HELP["cal_matrix"])
+                if not stds:
+                    st.warning(
+                        "No active calibration blank/standard rows (`CalBlk` / `CalStd`) found. "
+                        "Classify your calibration rows in **Tab 1: Samples & prep** first."
+                    )
+                else:
+                    mat_df = build_calibration_matrix_df(batch)
+                    mat_col_cfg: Dict[str, Any] = {
+                        "Analyte": st.column_config.TextColumn("Analyte", disabled=True),
+                    }
+                    for s in stds:
+                        lbl = (
+                            f"{s.sample_id} (L{int(s.level)})"
+                            if (s.level is not None and float(s.level).is_integer())
+                            else (f"{s.sample_id} (L{s.level:g})" if s.level is not None else str(s.sample_id))
+                        )
+                        mat_col_cfg[str(s.sample_id)] = st.column_config.NumberColumn(lbl, min_value=0.0, format="%.4g")
+                    edited_mat = st.data_editor(
+                        mat_df,
+                        hide_index=True,
+                        width="stretch",
+                        key=f"cal_matrix_editor_{cal_nonce}",
+                        column_config=mat_col_cfg,
+                    )
+                    cm1, cm2, _ = st.columns([1.4, 1.4, 2.5])
+                    if cm1.button(
+                        "Apply calibration matrix",
+                        type="primary",
+                        icon=":material/save:",
+                        key="btn_apply_cal_matrix",
+                    ):
+                        try:
+                            new_mat = extract_calibration_matrix_from_df(batch, edited_mat)
+                            st.session_state["calibration_concentrations"] = new_mat
+                            st.session_state["_pending_toast"] = (
+                                f"Saved calibration concentrations for {len(new_mat)} standard(s)."
+                            )
+                            st.rerun()
+                        except ValueError as exc:
+                            st.error(str(exc))
+                    if cm2.button(
+                        "Reset matrix overrides",
+                        icon=":material/restart_alt:",
+                        key="btn_reset_cal_matrix",
+                    ):
+                        st.session_state["calibration_concentrations"] = {}
+                        st.session_state["cal_editor_nonce"] = cal_nonce + 1
+                        st.rerun()
+
+                st.subheader("2. Bulk analyte method table (ISTD, weighting & LoQ)")
+                st.caption(FIELD_HELP["analyte_method_table"])
+                wt_opts = list(VALID_WEIGHTINGS)
+                cur_wt = st.session_state["default_weighting"]
+                sel_wt = st.selectbox(
+                    "Global default weighting",
+                    options=wt_opts,
+                    index=wt_opts.index(cur_wt) if cur_wt in wt_opts else 1,
+                    key="tab2_default_wt",
+                    help=FIELD_HELP["default_weighting"],
+                )
+                if sel_wt is not None:
+                    st.caption(WEIGHTING_DESCRIPTIONS.get(sel_wt, ""))
+                    if sel_wt != st.session_state["default_weighting"]:
+                        st.session_state["default_weighting"] = sel_wt
+                        st.rerun()
+
+                if quant_analytes:
+                    method_df = build_analyte_method_df(
+                        batch, st.session_state["default_weighting"], st.session_state["instrument_loqs"]
+                    )
+                    edited_method = st.data_editor(
+                        method_df,
+                        hide_index=True,
+                        width="stretch",
+                        key=f"method_editor_{method_nonce}",
+                        column_config={
+                            "Analyte": st.column_config.TextColumn("Analyte", disabled=True),
+                            "Element": st.column_config.TextColumn("Element", disabled=True),
+                            "Gas Mode": st.column_config.TextColumn("Gas Mode", disabled=True),
+                            "Assigned ISTD": st.column_config.SelectboxColumn(
+                                "Assigned ISTD", options=["(None)"] + istd_names
+                            ),
+                            "Weighting": st.column_config.SelectboxColumn(
+                                "Weighting", options=["(default)"] + list(VALID_WEIGHTINGS)
+                            ),
+                            "LoQ (ug/L)": st.column_config.NumberColumn("LoQ (ug/L)", min_value=0.0, format="%.4f"),
+                        },
+                    )
+                    mm1, mm2, _ = st.columns([1.4, 1.4, 2.5])
+                    if mm1.button(
+                        "Apply analyte settings",
+                        type="primary",
+                        icon=":material/check:",
+                        key="btn_apply_method_table",
+                    ):
+                        new_is_map, new_wt_map, new_loqs = extract_analyte_method_from_df(edited_method)
+                        st.session_state["analyte_to_is"] = new_is_map
+                        st.session_state["analyte_weightings"] = new_wt_map
+                        st.session_state["instrument_loqs"] = {**st.session_state["instrument_loqs"], **new_loqs}
+                        st.session_state["_pending_toast"] = "Updated analyte ISTDs, weightings, and LoQs."
+                        st.rerun()
+                    if mm2.button(
+                        "Suggest LoQs from blanks",
+                        icon=":material/auto_fix_high:",
+                        key="btn_tab2_suggest_loq",
+                    ):
+                        sugg = suggest_loqs_from_blanks(batch, proc)
+                        if sugg:
+                            st.session_state["instrument_loqs"] = {**st.session_state["instrument_loqs"], **sugg}
+                            st.session_state["method_editor_nonce"] = method_nonce + 1
+                            st.session_state["_pending_toast"] = f"Suggested LoQs for {len(sugg)} analyte(s)."
+                            st.rerun()
+                        else:
+                            st.info("Need ≥ 2 calibration blanks (CalBlk) to estimate blank-based LoQs.")
+
+                with st.expander("Save current setup as LabProfile (.toml)", expanded=False, icon=":material/badge:"):
+                    st.caption(FIELD_HELP["lab_profile_export"])
+                    quick_profile = LabProfile.from_batch(
+                        batch,
+                        proc,
+                        name=str(st.session_state["lab_name"]).strip() or "My ICP Laboratory",
+                        short_name=str(st.session_state["lab_short_name"]).strip() or None,
+                        instrument_loqs=st.session_state["instrument_loqs"],
+                        qc_limits=st.session_state["qc_limits"],
+                        high_analytes=st.session_state["high_analytes"],
+                        low_analytes=st.session_state["low_analytes"],
+                        high_units=str(st.session_state["high_units"]),
+                        low_units=str(st.session_state["low_units"]),
+                    )
+                    prof_slug = (quick_profile.short_name or quick_profile.name).replace(" ", "_").lower()
+                    st.download_button(
+                        "Download LabProfile (.toml)",
+                        data=quick_profile.to_toml().encode("utf-8"),
+                        file_name=f"{prof_slug}_lab_profile.toml",
+                        mime="text/plain",
+                        icon=":material/download:",
+                        key="tab2_dl_lab_profile",
+                    )
+            _render_step_nav(2)
+
+    # === TAB 3: CURVES & FIT ===
+    if tab_curves.open:
+        with tab_curves:
             if batch is None or proc is None:
                 st.warning("Load a valid counts file in Tab 0 first.")
             else:
                 _render_cue(
                     evaluate_calibration_cue(proc, min_r2=qc_limits.min_r2, max_re_pct=qc_limits.max_cal_re_pct)
                 )
-
-                with st.container(border=True):
-                    st.subheader("Regression model & weighting")
-                    wt_opts = list(VALID_WEIGHTINGS)
-                    cur_wt = st.session_state["default_weighting"]
-                    sel_wt = st.selectbox(
-                        "Default weighting",
-                        options=wt_opts,
-                        index=wt_opts.index(cur_wt) if cur_wt in wt_opts else 1,
-                        help=FIELD_HELP["default_weighting"],
-                    )
-                    if sel_wt is not None:
-                        st.caption(WEIGHTING_DESCRIPTIONS.get(sel_wt, ""))
-                        if sel_wt != st.session_state["default_weighting"]:
-                            st.session_state["default_weighting"] = sel_wt
-                            st.rerun()
-
-                    mix_opts = ["(None)"] + list(BUILTIN_STANDARD_MIXES.keys())
-                    cur_mix = st.session_state["standard_mix_name"] or "(None)"
-                    picked_mix = st.selectbox(
-                        "Optional StandardMix preset",
-                        options=mix_opts,
-                        index=mix_opts.index(cur_mix) if cur_mix in mix_opts else 0,
-                        help=FIELD_HELP["standard_mix"],
-                    )
-                    if picked_mix is not None and picked_mix != cur_mix:
-                        st.session_state["standard_mix_name"] = None if picked_mix == "(None)" else picked_mix
-                        st.rerun()
 
                 cal_df = get_calibration_summary(proc)
                 if not cal_df.empty:
@@ -940,9 +1268,9 @@ def main() -> None:
                                         excl_map.pop(sel_an, None)
                                     st.session_state["excluded_cal_points"] = excl_map
                                 st.rerun()
-            _render_step_nav(2)
+            _render_step_nav(3)
 
-    # === TAB 3: QA/QC & DIAGNOSTICS ===
+    # === TAB 4: QA/QC & DIAGNOSTICS ===
     if tab_qc.open:
         with tab_qc:
             if batch is None:
@@ -990,9 +1318,9 @@ def main() -> None:
                     st.success("Zero diagnostic alerts raised.", icon=":material/check_circle:")
                 else:
                     st.dataframe(alerts_df, width="stretch", hide_index=True)
-            _render_step_nav(3)
+            _render_step_nav(4)
 
-    # === TAB 4: RESULTS, LoQ & DILUTIONS ===
+    # === TAB 5: RESULTS, LoQ & DILUTIONS ===
     if tab_results.open:
         with tab_results:
             if batch is None or proc is None:
@@ -1097,9 +1425,9 @@ def main() -> None:
                     st.info("No active unknown client samples to preview.")
                 else:
                     st.dataframe(preview_df, width="stretch", hide_index=True)
-            _render_step_nav(4)
+            _render_step_nav(5)
 
-    # === TAB 5: EXPORT & RECIPE ===
+    # === TAB 6: EXPORT & PROFILE ===
     if tab_export.open:
         with tab_export:
             if batch is None or proc is None:
@@ -1120,7 +1448,8 @@ def main() -> None:
                 if notes_in != st.session_state["notes"]:
                     st.session_state["notes"] = notes_in
 
-                recipe = _build_current_recipe(batch.name)
+                effective_cal_concs = extract_calibration_concentrations_from_batch(batch)
+                recipe = _build_current_recipe(batch.name, effective_cal_concs=effective_cal_concs)
                 recipe_toml = recipe.to_toml()
                 cache_key = hashlib.sha256(recipe_toml.encode("utf-8") + st.session_state["counts_bytes"]).hexdigest()[
                     :16
@@ -1153,8 +1482,50 @@ def main() -> None:
                     output_name=xlsx_name,
                 )
 
+                with st.expander("Save as reusable LabProfile (.toml)", expanded=False, icon=":material/badge:"):
+                    st.caption(FIELD_HELP["lab_profile_export"])
+                    pc1, pc2 = st.columns(2)
+                    prof_short_in = pc1.text_input(
+                        "Lab short name",
+                        value=str(st.session_state.get("lab_short_name", "")),
+                        key="tab6_prof_short_name",
+                    )
+                    if prof_short_in != st.session_state.get("lab_short_name", ""):
+                        st.session_state["lab_short_name"] = prof_short_in
+                    inc_istd_p = pc1.checkbox("Include ISTD map", value=True, key="p_inc_istd")
+                    key_elem_p = pc1.checkbox("Key ISTDs by element symbol", value=True, key="p_key_elem")
+                    inc_wt_p = pc1.checkbox("Include per-analyte weightings", value=True, key="p_inc_wt")
+                    inc_loq_p = pc2.checkbox("Include instrumental LoQs", value=True, key="p_inc_loq")
+                    inc_cal_p = pc2.checkbox("Include calibration table", value=True, key="p_inc_cal")
+                    inc_grp_p = pc2.checkbox("Include high/low analyte groups", value=True, key="p_inc_grp")
+
+                    export_profile = LabProfile.from_batch(
+                        batch,
+                        proc,
+                        name=str(st.session_state["lab_name"]).strip() or "My ICP Laboratory",
+                        short_name=str(st.session_state.get("lab_short_name", "")).strip() or None,
+                        instrument_loqs=st.session_state["instrument_loqs"],
+                        qc_limits=st.session_state["qc_limits"],
+                        high_analytes=st.session_state["high_analytes"],
+                        low_analytes=st.session_state["low_analytes"],
+                        high_units=str(st.session_state["high_units"]),
+                        low_units=str(st.session_state["low_units"]),
+                        include_istd=inc_istd_p,
+                        key_istd_by_element=key_elem_p,
+                        include_analyte_weightings=inc_wt_p,
+                        include_loqs=inc_loq_p,
+                        include_calibration_table=inc_cal_p,
+                        include_analyte_groups=inc_grp_p,
+                    )
+                    export_profile_toml = export_profile.to_toml()
+                    prof_fname = (
+                        f"{(export_profile.short_name or export_profile.name).replace(' ', '_').lower()}"
+                        "_lab_profile.toml"
+                    )
+                    st.code(export_profile_toml, language="toml")
+
                 st.subheader("Downloads")
-                d1, d2, d3, d4 = st.columns(4)
+                d1, d2, d3, d4, d5 = st.columns(5)
                 d1.download_button(
                     "Excel Formula Report",
                     data=xlsx_bytes,
@@ -1188,10 +1559,19 @@ def main() -> None:
                     icon=":material/code:",
                     width="stretch",
                 )
+                d5.download_button(
+                    "LabProfile (.toml)",
+                    data=export_profile_toml.encode("utf-8"),
+                    file_name=prof_fname,
+                    mime="text/plain",
+                    icon=":material/badge:",
+                    width="stretch",
+                    help=FIELD_HELP["lab_profile_export"],
+                )
 
                 with st.expander("Preview RunRecipe.toml", expanded=True, icon=":material/code:"):
                     st.code(recipe_toml, language="toml")
-            _render_step_nav(5)
+            _render_step_nav(6)
 
 
 main()

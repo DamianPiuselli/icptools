@@ -25,6 +25,11 @@ As = "Ge"
 Cd = "In"
 Pb = "Bi"
 
+[analyte_weightings]
+Cr52 = "blank_offset"
+As75 = "1/x"
+Pb208 = "1/x^2"
+
 [default_loqs]
 # Instrumental LoQs in ug/L
 Na23 = 1.0
@@ -40,6 +45,62 @@ Zn66 = 0.5
 As75 = 0.3
 Cd111 = 0.05
 Pb208 = 0.1
+
+[analyte_groups]
+high_analytes = ["Na23", "Mg24", "K39", "Ca44"]
+low_analytes = ["Cr52", "Mn55", "Fe56", "Ni60", "Cu63", "Zn66", "As75", "Cd111", "Pb208"]
+high_units = "mg/L"
+low_units = "ug/L"
+
+[calibration_table.1]
+Na = 0.0
+Mg = 0.0
+K = 0.0
+Ca = 0.0
+Cr = 0.0
+Cu = 0.0
+As = 0.0
+Pb = 0.0
+
+[calibration_table.2]
+Na = 50.0
+Mg = 50.0
+K = 50.0
+Ca = 50.0
+Cr = 1.0
+Cu = 1.0
+As = 1.0
+Pb = 1.0
+
+[calibration_table.3]
+Na = 200.0
+Mg = 200.0
+K = 200.0
+Ca = 200.0
+Cr = 10.0
+Cu = 10.0
+As = 10.0
+Pb = 10.0
+
+[calibration_table.4]
+Na = 500.0
+Mg = 500.0
+K = 500.0
+Ca = 500.0
+Cr = 50.0
+Cu = 50.0
+As = 50.0
+Pb = 50.0
+
+[calibration_table.5]
+Na = 1000.0
+Mg = 1000.0
+K = 1000.0
+Ca = 1000.0
+Cr = 100.0
+Cu = 100.0
+As = 100.0
+Pb = 100.0
 
 [qc_limits]
 is_recovery = [70.0, 120.0]

@@ -5,14 +5,18 @@ import subprocess
 import sys
 from pathlib import Path
 
+import openpyxl
 import pytest
 
 from icptools import (
     BUILTIN_STANDARD_MIXES,
+    Analyte,
+    Batch,
     LabProfile,
     Processor,
     QCLimits,
     RunRecipe,
+    Sample,
     SampleMatrix,
     SampleOverride,
     SampleType,
@@ -190,6 +194,184 @@ def test_example_lab_profile_loads_cleanly() -> None:
     assert profile.name == "Environmental & Trace Metals Laboratory"
     assert profile.default_weighting == "blank_offset"
     assert profile.preferred_istd_map["Pb"] == "Bi"
+    assert profile.analyte_weightings["Pb208"] == "1/x^2"
     assert profile.default_loqs["Pb208"] == pytest.approx(0.1)
+    assert "Na23" in profile.high_analytes
+    assert "Pb208" in profile.low_analytes
+    assert profile.calibration_table["1"]["Pb"] == pytest.approx(0.0)
+    assert profile.calibration_table["5"]["Na"] == pytest.approx(1000.0)
     assert "Custom_Trace_Mix" in profile.standard_mixes
     assert profile.standard_mixes["Custom_Trace_Mix"].stock_concentrations["Fe"] == pytest.approx(100.0)
+
+
+def test_lab_profile_extended_toml_roundtrip_and_from_batch(tmp_path: Path) -> None:
+    batch = parse_agilent_counts(ENV_COUNTS)
+    apply_calibration_table(batch, parse_agilent_calibration(ENV_CAL))
+    batch.analyte_weightings["Pb208"] = "1/x^2"
+    proc = Processor(batch, weighting="1/x")
+    proc.process()
+
+    prof_iso = LabProfile.from_batch(
+        batch,
+        proc,
+        name="Roundtrip Lab",
+        short_name="RTL",
+        instrument_loqs={"Pb208": 0.1},
+        high_analytes=["Na23", "Mg24"],
+        low_analytes=["Cr52", "Pb208"],
+        high_units="mg/L",
+        low_units="ug/L",
+        key_istd_by_element=False,
+    )
+    assert "Pb208" in prof_iso.preferred_istd_map
+    assert prof_iso.default_weighting == "1/x"
+    assert prof_iso.analyte_weightings == {"Pb208": "1/x^2"}
+    assert len(prof_iso.calibration_table) >= 5
+
+    toml_path = tmp_path / "roundtrip_profile.toml"
+    prof_iso.save_toml(toml_path)
+    loaded = LabProfile.from_toml(toml_path)
+    assert loaded.analyte_weightings == {"Pb208": "1/x^2"}
+    assert loaded.high_analytes == ["Na23", "Mg24"]
+    assert loaded.low_analytes == ["Cr52", "Pb208"]
+    assert loaded.high_units == "mg/L"
+    assert loaded.low_units == "ug/L"
+    assert loaded.calibration_table == prof_iso.calibration_table
+
+    prof_elem = LabProfile.from_batch(batch, proc, name="Element Key Lab", key_istd_by_element=True)
+    assert "Pb" in prof_elem.preferred_istd_map
+    assert prof_elem.preferred_istd_map["Pb"] in {"Sc", "Ge", "In", "Bi", "Rh"}
+
+    with pytest.raises(ValueError, match=">= 0.0"):
+        LabProfile(name="NegCal", calibration_table={"1": {"Pb": -1.0}})
+
+
+def test_lab_profile_calibration_inference_tiers() -> None:
+    def _make_batch(specs: list[tuple[str, str, SampleType, float | None]]) -> Batch:
+        b = Batch("InfTest")
+        b.add_analyte(Analyte("Cr52", "Cr", 52))
+        b.add_analyte(Analyte("Pb208", "Pb", 208))
+        b.add_analyte(Analyte("Rh103", "Rh", 103, is_internal_standard=True))
+        b.analyte_to_is["Cr52"] = "Rh103"
+        b.analyte_to_is["Pb208"] = "Rh103"
+        for sid, sname, stype, lvl in specs:
+            s = Sample(sid, stype, sample_name=sname, level=lvl)
+            s.raw_intensities = {"Cr52": 100.0, "Pb208": 100.0, "Rh103": 50000.0}
+            b.add_sample(s)
+        return b
+
+    profile = LabProfile(
+        name="Inference Lab",
+        calibration_table={
+            "1": {"Cr": 0.0, "Pb": 0.0},
+            "2": {"Cr": 5.0, "Pb": 2.0},
+            "3": {"Cr": 50.0, "Pb": 20.0},
+        },
+    )
+
+    # Tier 1: match by sample.level
+    b1 = _make_batch(
+        [
+            ("vial_a", "Blank", SampleType.BLANK, 1.0),
+            ("vial_b", "StdLow", SampleType.STANDARD, 2.0),
+            ("vial_c", "StdHigh", SampleType.STANDARD, 3.0),
+        ]
+    )
+    m1 = profile.apply_calibration_table(b1)
+    assert m1 == {"vial_a": "1", "vial_b": "2", "vial_c": "3"}
+    assert b1.get_sample("vial_b").known_concentrations["Cr52"] == pytest.approx(5.0)
+    assert b1.get_sample("vial_c").known_concentrations["Pb208"] == pytest.approx(20.0)
+
+    # Tier 3: blank -> all-zero key, trailing digits -> numeric key
+    b3 = _make_batch(
+        [
+            ("blk_x", "CalBlank", SampleType.BLANK, None),
+            ("std_2", "Std 2", SampleType.STANDARD, None),
+            ("std_3", "Std 3", SampleType.STANDARD, None),
+        ]
+    )
+    m3 = profile.apply_calibration_table(b3)
+    assert m3 == {"blk_x": "1", "std_2": "2", "std_3": "3"}
+
+    # Tier 4: positional fallback when zero matches and lengths align
+    b4 = _make_batch(
+        [
+            ("alpha", "LowMix", SampleType.STANDARD, None),
+            ("beta", "MidMix", SampleType.STANDARD, None),
+            ("gamma", "TopMix", SampleType.STANDARD, None),
+        ]
+    )
+    m4 = profile.apply_calibration_table(b4)
+    assert m4 == {"alpha": "1", "beta": "2", "gamma": "3"}
+
+    # overwrite=False preserves existing values
+    b_keep = _make_batch([("s2", "Std 2", SampleType.STANDARD, 2.0)])
+    b_keep.get_sample("s2").known_concentrations["Cr52"] = 99.0
+    profile.apply_calibration_table(b_keep, overwrite=False)
+    assert b_keep.get_sample("s2").known_concentrations["Cr52"] == pytest.approx(99.0)
+    assert b_keep.get_sample("s2").known_concentrations["Pb208"] == pytest.approx(2.0)
+
+    profile.apply_to_batch(b_keep, overwrite_calibration=True)
+    assert b_keep.get_sample("s2").known_concentrations["Cr52"] == pytest.approx(5.0)
+
+
+def test_run_recipe_calibration_concentrations_and_no_cal_file_script(tmp_path: Path) -> None:
+    batch = parse_agilent_counts(ENV_COUNTS)
+    # Deliberately do NOT load CAL.xlsx — assign manual calibration concentrations + level override
+    stds = [s for s in batch.samples if s.sample_type in (SampleType.BLANK, SampleType.STANDARD)]
+    assert len(stds) >= 3
+    manual_concs = {
+        stds[0].sample_id: {"Cr52": 0.0, "Pb208": 0.0},
+        stds[1].sample_id: {"Cr52": 1.0, "Pb208": 0.5},
+        stds[2].sample_id: {"Cr52": 10.0, "Pb208": 5.0},
+    }
+    # Add a QC sample with known_concentrations that MUST NOT be wiped by recipe replay
+    qc_sample = Sample("CCV_TEST", SampleType.QC)
+    qc_sample.known_concentrations = {"Cr52": 10.0, "Pb208": 5.0}
+    qc_sample.raw_intensities = {"Cr52": 5000.0, "Pb208": 5000.0, "Sc45": 50000.0, "Bi209": 50000.0}
+    batch.add_sample(qc_sample)
+
+    recipe = RunRecipe(
+        batch_name="ManualCalReplay",
+        default_weighting="1/x",
+        calibration_concentrations=manual_concs,
+        analytes=["Cr52", "Pb208"],
+        sample_overrides=[SampleOverride(sample_id=stds[1].sample_id, level=2.0)],
+    )
+    reloaded = RunRecipe.from_toml_text(recipe.to_toml())
+    assert reloaded.calibration_concentrations == manual_concs
+    assert reloaded.sample_overrides[0].level == pytest.approx(2.0)
+
+    proc_direct = reloaded.apply_to_batch(batch, process=True)
+    assert qc_sample.known_concentrations == {"Cr52": 10.0, "Pb208": 5.0}
+    assert batch.get_sample(stds[1].sample_id).level == pytest.approx(2.0)
+    cal_direct = get_calibration_summary(proc_direct).set_index("Analyte")
+    assert bool(cal_direct.loc["Cr52", "Fit Successful"]) is True
+
+    # Generate process_run.py with cal_filename=None and execute alongside FQ_COUNTS.xlsx only
+    (tmp_path / "FQ_COUNTS.xlsx").write_bytes(ENV_COUNTS.read_bytes())
+    script_src = reloaded.generate_python_script(
+        counts_filename="FQ_COUNTS.xlsx",
+        cal_filename=None,
+        output_filename="Manual_Report.xlsx",
+    )
+    assert "parse_agilent_calibration(" not in script_src
+    assert "apply_calibration_table(" not in script_src
+    ast.parse(script_src)
+    script_path = tmp_path / "process_run.py"
+    script_path.write_text(script_src, encoding="utf-8")
+
+    result = subprocess.run(
+        [sys.executable, str(script_path)],
+        cwd=str(tmp_path),
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    assert "Saved Excel report" in result.stdout
+    wb = openpyxl.load_workbook(tmp_path / "Manual_Report.xlsx", data_only=False)
+    for ws in wb.worksheets:
+        for row in ws.iter_rows(values_only=True):
+            for cell in row:
+                val = str(cell or "")
+                assert not any(err in val for err in ["#VALUE!", "#REF!", "#DIV/0!", "#NAME?", "#N/A", "Err:"])

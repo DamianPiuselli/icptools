@@ -21,8 +21,8 @@ Use the exact same calculation engine across three workflows:
 - **Multi-Vendor & In-Memory Parsers**: Agilent MassHunter (`FQ_COUNTS.xlsx` + `CAL.xlsx`), sample preparation sheets (EN/ES headers, mass, `% humidity`, volume, DF, `prep_group`), and generic CSV/TSV/Excel or ICP-OES wavelength exports (`Fe 238.204`) — all supporting `path`, `bytes`, and `BinaryIO`.
 - **ISO/IEC 17025 QA/QC & Diagnostics**: `QCEvaluator` (`ISTD`, `CCV`/`ICV`, `CRM`, `DUP` `% RPD`, `SPIKE` `% Rec`), structured `run_diagnostics()` alerts, and a formatted `Control de Calidad (QA-QC)` Excel worksheet across all report modes.
 - **Multi-Dilution Reporting**: Single-sheet standard reports, 3-sheet split-dilution reports (`Analitos Altos`, `Analitos Bajos`, `Reporte Unificado`), and auto-ranging N-dilution workbooks (`export_multidilution_report`) — with zero `#VALUE!` text-division errors.
-- **Reproducible `LabProfile` & `RunRecipe` (`TOML`)**: Built-in `StandardMix` catalog (`Merck_Certipur_VI`, `EPA_200_8_Mix_10ppm`, `Major_Cations_1000ppm`), reusable lab profiles, deterministic recipe replay, and co-locatable `process_run.py` code generation.
-- **Interactive HTML Reports & Browser Workbench**: Standalone Plotly/Jinja2 HTML dashboards (Light/Dark, online or `offline=True`) and a 6-tab Streamlit/`stlite` WASM workbench.
+- **Reproducible `LabProfile` & `RunRecipe` (`TOML`)**: Built-in `StandardMix` catalog (`Merck_Certipur_VI`, `EPA_200_8_Mix_10ppm`, `Major_Cations_1000ppm`), reusable lab profiles with calibration tables and `LabProfile.from_batch()`, deterministic recipe replay capturing full calibration concentrations, and co-locatable `process_run.py` code generation.
+- **Interactive HTML Reports & Browser Workbench**: Standalone Plotly/Jinja2 HTML dashboards (Light/Dark, online or `offline=True`) and a 7-tab Streamlit/`stlite` WASM workbench with a dedicated Analyte × Standard calibration matrix editor and bulk method table.
 
 ```mermaid
 flowchart LR
@@ -113,7 +113,7 @@ RunRecipe.from_batch(batch, proc, instrument_loqs=profile.default_loqs).save_tom
 
 ### 2. Interactive Browser Workbench (No Code Required)
 
-Launch the 6-tab Streamlit workbench locally:
+Launch the 7-tab Streamlit workbench locally:
 
 ```bash
 uv run --extra app icptools-app

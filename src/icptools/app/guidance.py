@@ -36,6 +36,11 @@ FIELD_HELP: Dict[str, str] = {
     "header_row": "0-based header line index (0 = row 1). Increase to skip preamble metadata lines.",
     "default_weighting": "Regression weighting applied to analytes without a per-analyte override.",
     "standard_mix": "Apply a multi-element certified stock solution preset (e.g., Merck Certipur VI) across standard levels.",
+    "standard_mix_mode": "Nominal mode scales elements relative to the mix reference element (ug/L); Dilution mode divides stock (mg/L) by DF.",
+    "cal_matrix": "Editable analyte × standard concentration grid in ug/L. Leave a cell blank if that analyte is not calibrated in that vial.",
+    "cal_file_upload_tab": "Upload an Agilent CAL.xlsx or a wide CSV/Excel calibration table (Analyte column + standard level/ID columns) to fill the matrix.",
+    "analyte_method_table": "Bulk-edit assigned internal standards, per-analyte weighting overrides, and instrumental LoQs (ug/L) for all analytes at once.",
+    "lab_profile_export": "Save your current method setup (ISTDs, weightings, LoQs, calibration table, and split groups) as a reusable LabProfile.toml.",
     "report_mode": "Choose single-sheet Standard, 3-sheet Split Dilution (high/low), or auto-ranging Multi-Dilution.",
     "offline_html": "Embed Plotly JS directly inside the HTML file (~4 MB larger, works completely offline).",
     "audit_notes": "Free-text justification for exclusions, overrides, or QC notes saved inside recipe.toml and HTML reports.",
@@ -57,33 +62,38 @@ REPORT_MODE_DESCRIPTIONS: Dict[str, str] = {
 WORKFLOW_STEPS: List[Dict[str, str]] = [
     {
         "icon": ":material/tune:",
-        "title": "0. Method & import",
+        "title": "0. Import",
         "summary": "Upload counts (Agilent or generic CSV/Excel), optional CAL.xlsx, sample prep log, and LabProfile.toml.",
     },
     {
         "icon": ":material/checklist:",
-        "title": "1. Samples, prep & triage",
-        "summary": "Exclude washes/flyers non-destructively, map client names, edit mass/% humidity/DF, and check ISTD recovery.",
+        "title": "1. Samples & prep",
+        "summary": "Classify standards/levels, exclude washes non-destructively, map client names, and edit mass/% humidity/DF.",
+    },
+    {
+        "icon": ":material/grid_on:",
+        "title": "2. Calibration setup",
+        "summary": "Upload CAL.xlsx/CSV, fill from StandardMix or LabProfile, edit the Analyte × Standard matrix, and bulk-set ISTDs/weightings/LoQs.",
     },
     {
         "icon": ":material/straighten:",
-        "title": "2. Calibration & ISTD",
-        "summary": "Tune ISTD pairings, apply OLS/blank_offset/1/x/1/x², apply StandardMix presets, and toggle curve points.",
+        "title": "3. Curves & fit",
+        "summary": "Inspect regression curves, R², %RE residuals, and toggle individual calibration points non-destructively.",
     },
     {
         "icon": ":material/verified:",
-        "title": "3. QA/QC & diagnostics",
+        "title": "4. QA/QC & diagnostics",
         "summary": "Verify ISO 17025 ISTD, CCV/CRM, DUP RPD, and Matrix Spike limits plus structured diagnostic alerts.",
     },
     {
         "icon": ":material/table_view:",
-        "title": "4. Results, LoQ & dilutions",
-        "summary": "Set instrumental LoQs (with blank-based suggestions), pick units/report mode, and preview < LoQ client output.",
+        "title": "5. Results & dilutions",
+        "summary": "Fine-tune instrumental LoQs, pick units/report mode (standard, split, multi-dilution), and preview < LoQ client output.",
     },
     {
         "icon": ":material/download:",
-        "title": "5. Export & recipe",
-        "summary": "Download live-formula Excel workbooks, standalone HTML dashboards, RunRecipe.toml, and process_run.py.",
+        "title": "6. Export & profile",
+        "summary": "Download live-formula Excel, HTML dashboard, RunRecipe.toml, process_run.py, and reusable LabProfile.toml.",
     },
 ]
 
@@ -277,7 +287,7 @@ def build_export_readiness_summary(
     qc_df: pd.DataFrame,
     active_profile: Optional[LabProfile],
 ) -> List[Dict[str, str]]:
-    """Builds a pre-export ISO/IEC 17025 audit checklist for Tab 5."""
+    """Builds a pre-export ISO/IEC 17025 audit checklist for the Export tab."""
     total_n = len(batch.samples)
     excl_n = sum(1 for s in batch.samples if s.excluded)
     active_n = total_n - excl_n

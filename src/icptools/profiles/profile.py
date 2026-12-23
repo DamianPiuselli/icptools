@@ -1,13 +1,17 @@
 """TOML-based LabProfile and QCLimits definitions for reusable ICP-MS/OES laboratory setups."""
 
 import json
+import re
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, Optional, Tuple, Union
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple, Union
 
 from ..calibration import VALID_WEIGHTINGS
-from ..models import Batch, StandardMix
+from ..models import Batch, SampleType, StandardMix
+
+if TYPE_CHECKING:
+    from ..pipeline import Processor
 
 if sys.version_info >= (3, 11):
     import tomllib
@@ -46,6 +50,20 @@ def _parse_bounds(raw: Any, default: Tuple[float, float], label: str) -> Tuple[f
     if lo >= hi:
         raise ValueError(f"QC limit '{label}' must satisfy low < high (got [{lo}, {hi}]).")
     return (lo, hi)
+
+
+def _canonical_level_str(level: float) -> str:
+    """Formats an integer-valued float level as '1', otherwise preserves decimals."""
+    return str(int(level)) if float(level).is_integer() else str(level)
+
+
+def _natural_level_sort_key(key: str) -> Tuple[int, float, str]:
+    """Sorts numeric level keys numerically first, then lexicographically."""
+    stripped = key.strip()
+    try:
+        return (0, float(stripped), stripped.lower())
+    except ValueError:
+        return (1, 0.0, stripped.lower())
 
 
 @dataclass
@@ -99,7 +117,13 @@ class LabProfile:
     logo_path: Optional[str] = None
     default_weighting: str = "blank_offset"
     preferred_istd_map: Dict[str, str] = field(default_factory=dict)
+    analyte_weightings: Dict[str, str] = field(default_factory=dict)
     default_loqs: Dict[str, float] = field(default_factory=dict)
+    high_analytes: List[str] = field(default_factory=list)
+    low_analytes: List[str] = field(default_factory=list)
+    high_units: str = "mg/L"
+    low_units: str = "ug/L"
+    calibration_table: Dict[str, Dict[str, float]] = field(default_factory=dict)
     qc_limits: QCLimits = field(default_factory=QCLimits)
     standard_mixes: Dict[str, StandardMix] = field(default_factory=dict)
     source_path: Optional[Path] = None
@@ -112,6 +136,18 @@ class LabProfile:
             raise ValueError(
                 f"Invalid default_weighting '{self.default_weighting}'. Expected one of {VALID_WEIGHTINGS}."
             )
+        for analyte, wt in self.analyte_weightings.items():
+            if wt not in VALID_WEIGHTINGS:
+                raise ValueError(
+                    f"Invalid weighting '{wt}' for analyte '{analyte}'. Expected one of {VALID_WEIGHTINGS}."
+                )
+        for level_key, conc_map in self.calibration_table.items():
+            for analyte, val in conc_map.items():
+                fval = float(val)
+                if fval < 0.0:
+                    raise ValueError(
+                        f"Calibration concentration for '{analyte}' at level '{level_key}' must be >= 0.0 (got {val})."
+                    )
 
     def to_toml(self) -> str:
         lines: list[str] = ["[lab]"]
@@ -129,10 +165,31 @@ class LabProfile:
             for k in sorted(self.preferred_istd_map):
                 lines.append(f"{_toml_key(k)} = {_toml_val(self.preferred_istd_map[k])}")
 
+        if self.analyte_weightings:
+            lines.extend(["", "[analyte_weightings]"])
+            for k in sorted(self.analyte_weightings):
+                lines.append(f"{_toml_key(k)} = {_toml_val(self.analyte_weightings[k])}")
+
         if self.default_loqs:
             lines.extend(["", "[default_loqs]"])
             for k in sorted(self.default_loqs):
                 lines.append(f"{_toml_key(k)} = {_toml_val(float(self.default_loqs[k]))}")
+
+        if self.high_analytes or self.low_analytes:
+            lines.extend(["", "[analyte_groups]"])
+            lines.append(f"high_analytes = {_toml_val(list(self.high_analytes))}")
+            lines.append(f"low_analytes = {_toml_val(list(self.low_analytes))}")
+            lines.append(f"high_units = {_toml_val(self.high_units)}")
+            lines.append(f"low_units = {_toml_val(self.low_units)}")
+
+        if self.calibration_table:
+            for level_key in sorted(self.calibration_table, key=_natural_level_sort_key):
+                conc_map = self.calibration_table[level_key]
+                if not conc_map:
+                    continue
+                lines.extend(["", f"[calibration_table.{_toml_key(level_key)}]"])
+                for analyte in sorted(conc_map):
+                    lines.append(f"{_toml_key(analyte)} = {_toml_val(float(conc_map[analyte]))}")
 
         lines.extend(["", "[qc_limits]"])
         lines.extend(self.qc_limits.to_toml_lines())
@@ -161,12 +218,38 @@ class LabProfile:
 
         defaults_sec = raw.get("defaults", {})
         istd_sec = raw.get("preferred_istd", {})
+        wt_sec = raw.get("analyte_weightings", {})
         loqs_sec = raw.get("default_loqs", {})
+        groups_sec = raw.get("analyte_groups", {})
+        cal_sec = raw.get("calibration_table", {})
         qc_sec = raw.get("qc_limits", {})
         mixes_sec = raw.get("standard_mixes", {})
 
         preferred_istd = {str(k): str(v) for k, v in istd_sec.items()} if isinstance(istd_sec, dict) else {}
+        analyte_weightings = {str(k): str(v) for k, v in wt_sec.items()} if isinstance(wt_sec, dict) else {}
         default_loqs = {str(k): float(v) for k, v in loqs_sec.items()} if isinstance(loqs_sec, dict) else {}
+
+        high_analytes: List[str] = []
+        low_analytes: List[str] = []
+        high_units = "mg/L"
+        low_units = "ug/L"
+        if isinstance(groups_sec, dict):
+            raw_high = groups_sec.get("high_analytes", [])
+            raw_low = groups_sec.get("low_analytes", [])
+            if isinstance(raw_high, list):
+                high_analytes = [str(a) for a in raw_high]
+            if isinstance(raw_low, list):
+                low_analytes = [str(a) for a in raw_low]
+            high_units = str(groups_sec.get("high_units", "mg/L"))
+            low_units = str(groups_sec.get("low_units", "ug/L"))
+
+        calibration_table: Dict[str, Dict[str, float]] = {}
+        if isinstance(cal_sec, dict):
+            for lvl_key, lvl_raw in cal_sec.items():
+                if not isinstance(lvl_raw, dict):
+                    raise ValueError(f"[calibration_table.{lvl_key}] must be a TOML table.")
+                calibration_table[str(lvl_key)] = {str(a): float(v) for a, v in lvl_raw.items()}
+
         qc_limits = QCLimits.from_dict(qc_sec) if isinstance(qc_sec, dict) else QCLimits()
 
         mixes: Dict[str, StandardMix] = {}
@@ -191,7 +274,13 @@ class LabProfile:
             logo_path=str(logo_raw).strip() if logo_raw is not None else None,
             default_weighting=str(defaults_sec.get("weighting", "blank_offset")),
             preferred_istd_map=preferred_istd,
+            analyte_weightings=analyte_weightings,
             default_loqs=default_loqs,
+            high_analytes=high_analytes,
+            low_analytes=low_analytes,
+            high_units=high_units,
+            low_units=low_units,
+            calibration_table=calibration_table,
             qc_limits=qc_limits,
             standard_mixes=mixes,
         )
@@ -229,3 +318,211 @@ class LabProfile:
                 if match is not None:
                     batch.analyte_to_is[analyte_name] = match
         return batch
+
+    def apply_calibration_table(self, batch: Batch, *, overwrite: bool = False) -> Dict[str, str]:
+        """
+        Applies ``self.calibration_table`` onto non-excluded ``BLANK``/``STANDARD`` samples in ``batch``.
+
+        Uses a 4-tier inference cascade:
+        1. ``sample.level`` (canonical number, ``Level <n>``, ``L<n>``, ``S<n>``).
+        2. Exact case-insensitive match of ``sample_id`` or ``sample_name``.
+        3. Blank sample matching an all-zero level key, or trailing digits matching a numeric key.
+        4. Positional fallback when Tiers 1–3 find zero matches and standard count equals profile key count.
+
+        Returns ``{sample_id: matched_level_key}``.
+        """
+        if not self.calibration_table:
+            return {}
+
+        candidates = [
+            (idx, s)
+            for idx, s in enumerate(batch.samples)
+            if not s.excluded and s.sample_type in (SampleType.BLANK, SampleType.STANDARD)
+        ]
+        if not candidates:
+            return {}
+
+        key_by_lower: Dict[str, str] = {k.strip().lower(): k for k in self.calibration_table}
+        numeric_key_map: Dict[str, str] = {}
+        zero_keys: List[str] = []
+        for k, conc_map in self.calibration_table.items():
+            stripped = k.strip()
+            try:
+                num_val = float(stripped)
+                numeric_key_map[_canonical_level_str(num_val)] = k
+            except ValueError:
+                pass
+            if conc_map and all(float(v) == 0.0 for v in conc_map.values()):
+                zero_keys.append(k)
+
+        matches: Dict[str, str] = {}
+        for _, sample in candidates:
+            matched_key: Optional[str] = None
+
+            # Tier 1: match sample.level
+            if sample.level is not None:
+                lvl_str = _canonical_level_str(float(sample.level))
+                for variant in (lvl_str, f"level {lvl_str}", f"l{lvl_str}", f"s{lvl_str}"):
+                    if variant.lower() in key_by_lower:
+                        matched_key = key_by_lower[variant.lower()]
+                        break
+                if matched_key is None and lvl_str in numeric_key_map:
+                    matched_key = numeric_key_map[lvl_str]
+
+            # Tier 2: exact case-insensitive sample_id or sample_name
+            if matched_key is None:
+                for ident in (sample.sample_id, sample.sample_name):
+                    if ident:
+                        low = ident.strip().lower()
+                        if low in key_by_lower:
+                            matched_key = key_by_lower[low]
+                            break
+
+            # Tier 3: blank -> all-zero key, or trailing digits -> numeric key
+            if matched_key is None:
+                if sample.sample_type == SampleType.BLANK and zero_keys:
+                    matched_key = sorted(zero_keys, key=_natural_level_sort_key)[0]
+                else:
+                    for ident in (sample.sample_name, sample.sample_id):
+                        if not ident:
+                            continue
+                        m_num = re.search(r"(\d+(?:\.\d+)?)\s*$", ident.strip())
+                        if m_num:
+                            canon = _canonical_level_str(float(m_num.group(1)))
+                            if canon in numeric_key_map:
+                                matched_key = numeric_key_map[canon]
+                                break
+
+            if matched_key is not None:
+                matches[sample.sample_id] = matched_key
+
+        # Tier 4: positional fallback only if Tiers 1–3 produced zero matches and counts align
+        if not matches and len(candidates) == len(self.calibration_table):
+            sorted_cands = sorted(
+                candidates,
+                key=lambda pair: (float(pair[1].level) if pair[1].level is not None else float("inf"), pair[0]),
+            )
+            sorted_keys = sorted(self.calibration_table.keys(), key=_natural_level_sort_key)
+            for (_, sample), level_key in zip(sorted_cands, sorted_keys, strict=True):
+                matches[sample.sample_id] = level_key
+
+        quant_analytes = [(name, a) for name, a in batch.analytes.items() if not a.is_internal_standard]
+        for _, sample in candidates:
+            level_key_opt = matches.get(sample.sample_id)
+            if level_key_opt is None:
+                continue
+            conc_map = self.calibration_table[level_key_opt]
+            lower_conc_map = {k.strip().lower(): float(v) for k, v in conc_map.items()}
+            for analyte_name, analyte in quant_analytes:
+                if not overwrite and analyte_name in sample.known_concentrations:
+                    continue
+                val: Optional[float] = None
+                if analyte_name in conc_map:
+                    val = float(conc_map[analyte_name])
+                elif analyte_name.strip().lower() in lower_conc_map:
+                    val = lower_conc_map[analyte_name.strip().lower()]
+                elif analyte.element.strip().lower() in lower_conc_map:
+                    val = lower_conc_map[analyte.element.strip().lower()]
+                if val is not None:
+                    sample.known_concentrations[analyte_name] = val
+
+        return matches
+
+    def apply_to_batch(self, batch: Batch, *, overwrite_calibration: bool = False) -> Dict[str, str]:
+        """Applies ISTD preferences, per-analyte weightings, and calibration table to ``batch``."""
+        self.apply_istd_preferences(batch)
+        for analyte_name, wt in self.analyte_weightings.items():
+            if analyte_name in batch.analytes and analyte_name not in batch.analyte_weightings:
+                batch.analyte_weightings[analyte_name] = wt
+            elif analyte_name not in batch.analyte_weightings:
+                for a_name, analyte in batch.analytes.items():
+                    if (
+                        not analyte.is_internal_standard
+                        and analyte.element.lower() == analyte_name.lower()
+                        and a_name not in batch.analyte_weightings
+                    ):
+                        batch.analyte_weightings[a_name] = wt
+        return self.apply_calibration_table(batch, overwrite=overwrite_calibration)
+
+    @classmethod
+    def from_batch(
+        cls,
+        batch: Batch,
+        processor: Optional["Processor"] = None,
+        *,
+        name: str,
+        short_name: Optional[str] = None,
+        logo_path: Optional[str] = None,
+        instrument_loqs: Optional[Dict[str, float]] = None,
+        qc_limits: Optional[QCLimits] = None,
+        standard_mixes: Optional[Dict[str, StandardMix]] = None,
+        high_analytes: Optional[List[str]] = None,
+        low_analytes: Optional[List[str]] = None,
+        high_units: str = "mg/L",
+        low_units: str = "ug/L",
+        include_istd: bool = True,
+        key_istd_by_element: bool = False,
+        include_analyte_weightings: bool = True,
+        include_loqs: bool = True,
+        include_calibration_table: bool = True,
+        include_analyte_groups: bool = True,
+    ) -> "LabProfile":
+        """Snapshots a configured ``Batch`` (and optional ``Processor``) into a reusable ``LabProfile``."""
+        preferred_istd: Dict[str, str] = {}
+        if include_istd:
+            for analyte_name, is_name in batch.analyte_to_is.items():
+                if key_istd_by_element and analyte_name in batch.analytes:
+                    key = batch.analytes[analyte_name].element
+                    target_val = batch.analytes[is_name].element if is_name in batch.analytes else is_name
+                    preferred_istd[key] = target_val
+                else:
+                    preferred_istd[analyte_name] = is_name
+
+        default_weighting = processor.weighting if processor is not None else "blank_offset"
+        analyte_weightings = dict(batch.analyte_weightings) if include_analyte_weightings else {}
+        default_loqs = {str(k): float(v) for k, v in (instrument_loqs or {}).items()} if include_loqs else {}
+
+        cal_table: Dict[str, Dict[str, float]] = {}
+        if include_calibration_table:
+            quant_names = {a_name for a_name, a in batch.analytes.items() if not a.is_internal_standard}
+            std_samples = [
+                s
+                for s in batch.samples
+                if not s.excluded
+                and s.sample_type in (SampleType.BLANK, SampleType.STANDARD)
+                and any(k in quant_names for k in s.known_concentrations)
+            ]
+            level_counts: Dict[str, int] = {}
+            for s in std_samples:
+                if s.level is not None:
+                    lk = _canonical_level_str(float(s.level))
+                    level_counts[lk] = level_counts.get(lk, 0) + 1
+            for s in std_samples:
+                conc_map = {
+                    k: float(v) for k, v in s.known_concentrations.items() if (k in quant_names or not quant_names)
+                }
+                if not conc_map:
+                    continue
+                if s.level is not None:
+                    lk = _canonical_level_str(float(s.level))
+                    level_key = lk if level_counts.get(lk, 0) == 1 else s.sample_id
+                else:
+                    level_key = s.sample_id
+                cal_table[level_key] = conc_map
+
+        return cls(
+            name=name,
+            short_name=short_name,
+            logo_path=logo_path,
+            default_weighting=default_weighting,
+            preferred_istd_map=preferred_istd,
+            analyte_weightings=analyte_weightings,
+            default_loqs=default_loqs,
+            high_analytes=list(high_analytes or []) if include_analyte_groups else [],
+            low_analytes=list(low_analytes or []) if include_analyte_groups else [],
+            high_units=high_units,
+            low_units=low_units,
+            calibration_table=cal_table,
+            qc_limits=qc_limits if qc_limits is not None else QCLimits(),
+            standard_mixes=dict(standard_mixes or {}),
+        )

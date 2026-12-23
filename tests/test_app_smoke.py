@@ -10,12 +10,13 @@ AppTest = st_testing.AppTest
 APP_PATH = str(Path(__file__).resolve().parents[1] / "src" / "icptools" / "app" / "streamlit_app.py")
 
 TAB_LABELS = [
-    ":material/tune: 0. Method & import",
-    ":material/checklist: 1. Samples, prep & triage",
-    ":material/straighten: 2. Calibration & ISTD",
-    ":material/verified: 3. QA/QC & diagnostics",
-    ":material/table_view: 4. Results, LoQ & dilutions",
-    ":material/download: 5. Export & recipe",
+    ":material/tune: 0. Import",
+    ":material/checklist: 1. Samples & prep",
+    ":material/grid_on: 2. Calibration setup",
+    ":material/straighten: 3. Curves & fit",
+    ":material/verified: 4. QA/QC & diagnostics",
+    ":material/table_view: 5. Results & dilutions",
+    ":material/download: 6. Export & profile",
 ]
 
 
@@ -56,7 +57,7 @@ def test_demos_and_all_dynamic_tabs_execute_cleanly(demo_btn: str) -> None:
     at.run()
     at.button(key=demo_btn).click().run()
     assert not at.exception
-    assert len(at.tabs) == 6
+    assert len(at.tabs) == 7
 
     for lbl in TAB_LABELS:
         at.session_state["active_tab"] = lbl
@@ -65,15 +66,26 @@ def test_demos_and_all_dynamic_tabs_execute_cleanly(demo_btn: str) -> None:
 
 
 @pytest.mark.slow
-def test_tab5_exports_and_recipe_preview() -> None:
+def test_tab2_calibration_setup_and_tab6_exports() -> None:
     at = AppTest.from_file(APP_PATH, default_timeout=30)
     at.run()
     at.button(key="hero_demo_water").click().run()
     assert not at.exception
 
-    at.session_state["active_tab"] = TAB_LABELS[5]
+    # Tab 2: Calibration setup renders matrix editor, method editor, and LabProfile export
+    at.session_state["active_tab"] = TAB_LABELS[2]
     at.run()
     assert not at.exception
-    assert len(at.code) == 1
-    assert "report_mode" in at.code[0].value or 'mode = "split_dilution"' in at.code[0].value
-    assert len(at.get("download_button")) == 4
+    btn_keys = {b.key for b in at.button if b.key}
+    assert {"btn_apply_cal_matrix", "btn_apply_method_table", "btn_fill_mix_matrix"} <= btn_keys
+    assert len(at.get("download_button")) >= 1
+
+    # Tab 6: Export & profile renders 5 downloads and RunRecipe includes calibration concentrations
+    at.session_state["active_tab"] = TAB_LABELS[6]
+    at.run()
+    assert not at.exception
+    assert len(at.code) >= 2
+    recipe_blocks = [c.value for c in at.code if 'mode = "split_dilution"' in c.value]
+    assert len(recipe_blocks) == 1
+    assert "[calibration.concentrations." in recipe_blocks[0]
+    assert len(at.get("download_button")) == 5
