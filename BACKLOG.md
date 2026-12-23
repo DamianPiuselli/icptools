@@ -64,7 +64,7 @@ Roadmap for evolving **icptools** from a script-first ICP-MS/ICP-OES processing 
 
 ## Phase 4: Zero-Install WASM (`stlite`) Deployment
 
-- [ ] **PR 4.1 — `stlite` Browser Bundle & GitHub Pages CI** (`feat/wasm-stlite-deploy`)
+- [x] **PR 4.1 — `stlite` Browser Bundle & GitHub Pages CI** (`feat/wasm-stlite-deploy`)
   - *Depends on:* PR 3.2
   - *Scope:* Add `web/index.html` (`@stlite/browser@1.13.0`, Light/Dark boot banner), `scripts/build_wasm_site.py` (wheel build + `__BUILD_ID__` cache busting), and `.github/workflows/pages.yml`; audit PyArrow/JSON WASM serialization (native Python scalars in DataFrame metadata).
   - *Acceptance:* `build_wasm_site.py` builds a valid `_site/` bundle and all core/app smoke tests pass; `make check` passes.

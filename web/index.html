@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, shrink-to-fit=no" />
+    <title>icptools — Interactive ICP-MS / ICP-OES Workbench</title>
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@stlite/browser@1.13.0/build/stlite.css" />
+    <style>
+        html, body, #root {
+            margin: 0;
+            padding: 0;
+            width: 100%;
+            height: 100%;
+            background: #f8fafc;
+            font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+        }
+        .boot-wrap {
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            min-height: 100vh;
+            background: #f8fafc;
+            padding: 1.5rem;
+            box-sizing: border-box;
+        }
+        .boot-banner {
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            text-align: center;
+            max-width: 34rem;
+            width: 100%;
+            background: #ffffff;
+            border: 1px solid #e2e8f0;
+            border-radius: 14px;
+            padding: 2.25rem 2rem;
+            box-shadow: 0 4px 16px rgba(15, 23, 42, 0.05);
+            color: #0f172a;
+        }
+        .boot-spinner {
+            width: 34px;
+            height: 34px;
+            border: 3px solid #e2e8f0;
+            border-top-color: #1d4ed8;
+            border-radius: 50%;
+            animation: icp-spin 0.85s linear infinite;
+            margin-bottom: 1.15rem;
+        }
+        @keyframes icp-spin {
+            to { transform: rotate(360deg); }
+        }
+        .boot-badge {
+            display: inline-block;
+            font-size: 0.72rem;
+            font-weight: 600;
+            letter-spacing: 0.04em;
+            text-transform: uppercase;
+            color: #1d4ed8;
+            background: #eff6ff;
+            border: 1px solid #bfdbfe;
+            border-radius: 999px;
+            padding: 0.2rem 0.65rem;
+            margin-bottom: 0.75rem;
+        }
+        .boot-banner h2 {
+            margin: 0 0 0.5rem 0;
+            font-size: 1.25rem;
+            font-weight: 600;
+            color: #0f172a;
+        }
+        .boot-banner p {
+            margin: 0.25rem 0;
+            font-size: 0.92rem;
+            line-height: 1.5;
+            color: #475569;
+        }
+        @media (prefers-color-scheme: dark) {
+            html, body, #root, .boot-wrap {
+                background: #0f172a;
+            }
+            .boot-banner {
+                background: #1e293b;
+                border-color: #334155;
+                color: #f1f5f9;
+            }
+            .boot-spinner {
+                border-color: #334155;
+                border-top-color: #60a5fa;
+            }
+            .boot-badge {
+                color: #93c5fd;
+                background: rgba(59, 130, 246, 0.16);
+                border-color: rgba(96, 165, 250, 0.35);
+            }
+            .boot-banner h2 {
+                color: #f8fafc;
+            }
+            .boot-banner p {
+                color: #cbd5e1;
+            }
+        }
+    </style>
+</head>
+<body>
+    <div id="root">
+        <div class="boot-wrap">
+            <div class="boot-banner">
+                <div class="boot-spinner" aria-hidden="true"></div>
+                <span class="boot-badge">ISO/IEC 17025 · Live Excel Formulas</span>
+                <h2>Loading icptools ICP-MS / ICP-OES Workbench…</h2>
+                <p>Initializing Python &amp; scientific libraries in WebAssembly (Pyodide).</p>
+                <p>First load takes ~10 seconds; all laboratory data stays 100% local inside your browser.</p>
+            </div>
+        </div>
+    </div>
+
+    <script type="module">
+        import { mount } from "https://cdn.jsdelivr.net/npm/@stlite/browser@1.13.0/build/stlite.js";
+
+        const wheelUrl = new URL("./wheels/__ICPTOOLS_WHEEL__?v=__BUILD_ID__", window.location.href).href;
+
+        mount(
+            {
+                entrypoint: "streamlit_app.py",
+                requirements: [
+                    "numpy",
+                    "scipy",
+                    "pandas",
+                    "openpyxl",
+                    "plotly",
+                    "jinja2",
+                    "pillow",
+                    wheelUrl,
+                ],
+                files: {
+                    ".streamlit/config.toml": {
+                        url: "./.streamlit/config.toml?v=__BUILD_ID__",
+                    },
+                    "streamlit_app.py": {
+                        url: "./streamlit_app.py?v=__BUILD_ID__",
+                    },
+                },
+            },
+            document.getElementById("root")
+        );
+    </script>
+</body>
+</html>

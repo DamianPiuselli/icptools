@@ -49,3 +49,6 @@ htmlcov/
 
 # Local client data (not committed to git)
 local_data/
+
+# Static stlite WASM build output
+_site/
