@@ -14,6 +14,7 @@ from icptools.app.guidance import (
 )
 from icptools.app.helpers import (
     DemoKey,
+    auto_assign_best_istds,
     build_analyte_method_df,
     build_calibration_matrix_df,
     build_calibration_points_df,
@@ -216,3 +217,30 @@ def test_generic_column_roles_df_roundtrip() -> None:
     analytes, istds = extract_generic_column_roles_from_df(roles_df)
     assert analytes == ["Cr"]
     assert istds == ["Rh103"]
+
+
+def test_auto_assign_best_istds() -> None:
+    from icptools.models import Analyte, Batch
+
+    b = Batch("AutoISTD")
+    # Bare-element headers (mass == 0) rely on standard atomic mass fallback
+    b.add_analyte(Analyte("Na", "Na", 0))
+    b.add_analyte(Analyte("Ag", "Ag", 0))
+    b.add_analyte(Analyte("Pb", "Pb", 0))
+    b.add_analyte(Analyte("Sc", "Sc", 0, is_internal_standard=True))
+    b.add_analyte(Analyte("Rh", "Rh", 0, is_internal_standard=True))
+    b.add_analyte(Analyte("Bi", "Bi", 0, is_internal_standard=True))
+    # Gas-mode preference overrides closer mass in another gas mode
+    b.add_analyte(Analyte("Fe56_He", "Fe", 56, gas_mode="He"))
+    b.add_analyte(Analyte("Sc45_NoGas", "Sc", 45, is_internal_standard=True, gas_mode="No Gas"))
+    b.add_analyte(Analyte("Ge72_He", "Ge", 72, is_internal_standard=True, gas_mode="He"))
+
+    assigned = auto_assign_best_istds(b)
+    assert assigned["Na"] == "Sc"
+    assert assigned["Ag"] == "Rh"
+    assert assigned["Pb"] == "Bi"
+    assert assigned["Fe56_He"] == "Ge72_He"
+
+    b_empty = Batch("NoISTD")
+    b_empty.add_analyte(Analyte("Cr52", "Cr", 52))
+    assert auto_assign_best_istds(b_empty) == {}

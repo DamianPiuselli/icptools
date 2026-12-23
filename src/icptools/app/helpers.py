@@ -1267,6 +1267,106 @@ def build_client_preview_df(
     return pd.DataFrame(out_rows)
 
 
+_STANDARD_ATOMIC_MASS: Dict[str, float] = {
+    "Li": 6.94,
+    "Be": 9.01,
+    "B": 10.81,
+    "Na": 22.99,
+    "Mg": 24.31,
+    "Al": 26.98,
+    "Si": 28.09,
+    "P": 30.97,
+    "S": 32.06,
+    "K": 39.10,
+    "Ca": 40.08,
+    "Sc": 44.96,
+    "Ti": 47.87,
+    "V": 50.94,
+    "Cr": 52.00,
+    "Mn": 54.94,
+    "Fe": 55.85,
+    "Co": 58.93,
+    "Ni": 58.69,
+    "Cu": 63.55,
+    "Zn": 65.38,
+    "Ga": 69.72,
+    "Ge": 72.63,
+    "As": 74.92,
+    "Se": 78.97,
+    "Rb": 85.47,
+    "Sr": 87.62,
+    "Y": 88.91,
+    "Zr": 91.22,
+    "Mo": 95.95,
+    "Rh": 102.91,
+    "Pd": 106.42,
+    "Ag": 107.87,
+    "Cd": 112.41,
+    "In": 114.82,
+    "Sn": 118.71,
+    "Sb": 121.76,
+    "Te": 127.60,
+    "Cs": 132.91,
+    "Ba": 137.33,
+    "La": 138.91,
+    "Ce": 140.12,
+    "Nd": 144.24,
+    "Eu": 151.96,
+    "Gd": 157.25,
+    "Tb": 158.93,
+    "Ho": 164.93,
+    "Lu": 174.97,
+    "Hf": 178.49,
+    "Ta": 180.95,
+    "W": 183.84,
+    "Re": 186.21,
+    "Ir": 192.22,
+    "Pt": 195.08,
+    "Au": 196.97,
+    "Hg": 200.59,
+    "Tl": 204.38,
+    "Pb": 207.20,
+    "Bi": 208.98,
+    "Th": 232.04,
+    "U": 238.03,
+}
+
+
+def auto_assign_best_istds(batch: Batch) -> Dict[str, str]:
+    """
+    Assigns the best available internal standard for every quantitative analyte in ``batch``:
+    prefers ISTDs sharing the same ``gas_mode`` first, then nearest mass (falling back to
+    standard atomic mass when ``mass == 0`` for bare-element or ICP-OES imports).
+    """
+    istds = [a for a in batch.analytes.values() if a.is_internal_standard]
+    if not istds:
+        return {}
+
+    def _eff_mass(analyte: Any) -> float:
+        if analyte.mass and float(analyte.mass) > 0.0:
+            return float(analyte.mass)
+        return _STANDARD_ATOMIC_MASS.get(str(analyte.element).strip().capitalize(), 0.0)
+
+    assignments: Dict[str, str] = {}
+    for name, analyte in batch.analytes.items():
+        if analyte.is_internal_standard:
+            continue
+        same_gas = (
+            [i for i in istds if i.gas_mode and i.gas_mode.lower() == analyte.gas_mode.lower()]
+            if analyte.gas_mode
+            else []
+        )
+        candidates = same_gas if same_gas else istds
+        target_mass = _eff_mass(analyte)
+        with_mass = [i for i in candidates if _eff_mass(i) > 0.0]
+        if target_mass > 0.0 and with_mass:
+            best = min(with_mass, key=lambda i: abs(_eff_mass(i) - target_mass))
+            assignments[name] = best.name
+        else:
+            assignments[name] = candidates[0].name
+    return assignments
+
+
 def suggest_loqs_from_blanks(batch: Batch, processor: Processor) -> Dict[str, float]:
     """Suggests blank-based instrumental LoQs (10 * s_blk / slope) rounded to 3 significant figures."""
     suggested: Dict[str, float] = {}

@@ -82,3 +82,8 @@ Roadmap for evolving **icptools** from a script-first ICP-MS/ICP-OES processing 
   - *Depends on:* PR 1.3, PR 5.1
   - *Scope:* Add `infer_generic_column_mapping()`, bare-element numeric detection, gas-mode-first ISTD pairing, and explicit role overrides (`Analyte`/`ISTD`/`Ignore`) in `parsers/generic.py`; persist `[recipe.columns]` in `RunRecipe` and generated `process_run.py`; expose metadata dropdowns and editable column-role table directly in Tab 0 when `parser_mode == "generic"`.
   - *Acceptance:* Unmarked ISTDs can be promoted (and false-tagged ISTDs demoted) directly in Tab 0; all tests, strict `mypy`, and WASM build pass.
+
+- [x] **PR 5.3 — Hybrid `[calibration_mix]` `LabProfile` Storage & Tab 2 Auto-Assign Best ISTD** (`feat/hybrid-lab-profile-and-auto-istd`)
+  - *Depends on:* PR 5.1, PR 5.2
+  - *Scope:* Store compact `[calibration_mix]` intent (`standard_mix`, `mode`, `levels`) plus element-keyed `[calibration_table]` overrides/additions in `LabProfile` (expanding across all analytes present in future runs and preserving custom `standard_mixes` on re-export); add `auto_assign_best_istds()` helper (with standard atomic-mass fallback for bare-element/OES headers) and **Auto-assign best ISTD** button beside **Suggest LoQs from blanks** in Tab 2.
+  - *Acceptance:* Cross-batch Monday→Thursday mix expansion, dilution mode, overrides, custom mix preservation, and Tab 2 auto-ISTD button all pass `make check` and `make build-wasm`.

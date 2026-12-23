@@ -4,7 +4,7 @@
 
 ## `LabProfile.toml` (Reusable Laboratory Configuration)
 
-A `LabProfile` stores reusable defaults across batches: lab branding, default weighting, preferred ISTD pairings (matched by analyte name or element symbol), per-analyte weighting overrides (`[analyte_weightings]`), default instrumental LoQs ($\mu\text{g/L}$), split-dilution analyte groups (`[analyte_groups]`), reusable calibration tables (`[calibration_table.<level>]` in $\mu\text{g/L}$), QA/QC limits, and custom `StandardMix` stocks.
+A `LabProfile` stores reusable defaults across batches: lab branding, default weighting, preferred ISTD pairings (matched by analyte name or element symbol), per-analyte weighting overrides (`[analyte_weightings]`), default instrumental LoQs ($\mu\text{g/L}$), split-dilution analyte groups (`[analyte_groups]`), hybrid calibration intent (`[calibration_mix]` + element-keyed `[calibration_table.<level>]` overrides/additions in $\mu\text{g/L}$), QA/QC limits, and custom `StandardMix` stocks.
 
 See [`examples/profiles/example_lab_profile.toml`](../examples/profiles/example_lab_profile.toml):
 
@@ -13,25 +13,29 @@ from icptools import LabProfile, QCLimits, StandardMix
 
 profile = LabProfile.from_toml("examples/profiles/example_lab_profile.toml")
 
-# Apply ISTDs, per-analyte weightings, and infer calibration levels in one call
+# Apply ISTDs, per-analyte weightings, expand [calibration_mix], and overlay [calibration_table]
 matched = profile.apply_to_batch(batch, overwrite_calibration=False)
 print("Matched standards:", matched)
 
-# First-run capture: snapshot a configured Batch/Processor into a reusable LabProfile
+# First-run capture: hybrid [calibration_mix] + only manual additions/tweaks in [calibration_table]
 saved_profile = LabProfile.from_batch(
     batch,
     proc,
     name="Environmental & Trace Metals Laboratory",
     short_name="ETML",
     instrument_loqs=loqs,
+    standard_mix_name="Merck_Certipur_VI",
+    standard_mix_mode="nominal",
+    standard_mix_levels={"S0": 0.0, "S1": 1.0, "S2": 10.0, "S3": 50.0, "S4": 100.0},
     high_analytes=["Na23", "Mg24", "K39", "Ca44"],
     low_analytes=["Cr52", "Cu63", "As75", "Pb208"],
     key_istd_by_element=True,
+    key_calibration_by_element=True,
 )
 saved_profile.save_toml("my_lab_profile.toml")
 ```
 
-When applying a saved `calibration_table`, `apply_calibration_table()` uses a 4-tier inference cascade:
+When applying a saved calibration profile, `apply_calibration_table()` expands `[calibration_mix]` across **whatever analytes are present in the new batch** (so elements from the bottle that were not measured in the original batch still auto-populate), then overlays `[calibration_table]` entries (manual additions like single-element `Hg` or tweaked levels). Both passes use a 4-tier inference cascade:
 1. `sample.level` (canonical numeric key, `"Level <n>"`, `"L<n>"`, `"S<n>"`).
 2. Exact case-insensitive match of `sample_id` or `sample_name`.
 3. `BLANK` samples matching an all-zero level key, or trailing digits matching a numeric key.

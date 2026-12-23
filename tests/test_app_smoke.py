@@ -77,7 +77,9 @@ def test_tab2_calibration_setup_and_tab6_exports() -> None:
     at.run()
     assert not at.exception
     btn_keys = {b.key for b in at.button if b.key}
-    assert {"btn_apply_cal_matrix", "btn_apply_method_table", "btn_fill_mix_matrix"} <= btn_keys
+    assert {"btn_apply_cal_matrix", "btn_apply_method_table", "btn_fill_mix_matrix", "btn_tab2_auto_istd"} <= btn_keys
+    at.button(key="btn_tab2_auto_istd").click().run()
+    assert not at.exception
     assert len(at.get("download_button")) >= 1
 
     # Tab 6: Export & profile renders 5 downloads and RunRecipe includes calibration concentrations

@@ -29,6 +29,7 @@ from icptools.app.guidance import (
 from icptools.app.helpers import (
     DemoBundle,
     DemoKey,
+    auto_assign_best_istds,
     build_analyte_method_df,
     build_calibration_matrix_df,
     build_calibration_points_df,
@@ -189,6 +190,7 @@ def _init_defaults() -> None:
         st.session_state["excluded_cal_points"] = {}
         st.session_state["sample_overrides"] = []
         st.session_state["standard_mix_name"] = None
+        st.session_state["standard_mix_mode"] = "nominal"
         st.session_state["standard_mix_levels"] = {}
         st.session_state["calibration_concentrations"] = {}
         st.session_state["cal_editor_nonce"] = 0
@@ -235,6 +237,7 @@ def _apply_recipe_to_state(recipe: RunRecipe) -> None:
     st.session_state["excluded_cal_points"] = {k: list(v) for k, v in recipe.excluded_cal_points.items()}
     st.session_state["sample_overrides"] = list(recipe.sample_overrides)
     st.session_state["standard_mix_name"] = recipe.standard_mix_name
+    st.session_state["standard_mix_mode"] = "nominal"
     st.session_state["standard_mix_levels"] = dict(recipe.standard_mix_levels)
     st.session_state["calibration_concentrations"] = {k: dict(v) for k, v in recipe.calibration_concentrations.items()}
     st.session_state["cal_editor_nonce"] = int(st.session_state.get("cal_editor_nonce", 0)) + 1
@@ -333,6 +336,9 @@ def _clear_file_specific_overrides() -> None:
     st.session_state["analyte_cols"] = []
     st.session_state["istd_cols"] = []
     st.session_state["col_map_custom"] = False
+    st.session_state["standard_mix_name"] = None
+    st.session_state["standard_mix_mode"] = "nominal"
+    st.session_state["standard_mix_levels"] = {}
     st.session_state["calibration_concentrations"] = {}
     st.session_state["analyte_to_is"] = {}
     st.session_state["analyte_weightings"] = {}
@@ -727,7 +733,7 @@ def main() -> None:
             if (
                 not st.session_state["calibration_concentrations"]
                 and st.session_state["cal_bytes"] is None
-                and active_profile.calibration_table
+                and (active_profile.calibration_table or active_profile.calibration_mix_name)
             ):
                 profile_cal_matches = active_profile.apply_calibration_table(batch, overwrite=False)
         recipe_preview = _build_current_recipe(batch.name)
@@ -1102,7 +1108,11 @@ def main() -> None:
 
                 with st.container(border=True):
                     st.subheader("Quick-populate calibration matrix")
-                    src_cols = st.columns(3 if active_profile and active_profile.calibration_table else 2, gap="medium")
+                    has_prof_cal = bool(
+                        active_profile is not None
+                        and (active_profile.calibration_table or active_profile.calibration_mix_name)
+                    )
+                    src_cols = st.columns(3 if has_prof_cal else 2, gap="medium")
 
                     with src_cols[0]:
                         st.markdown("**A. Upload calibration file (`CAL.xlsx` / CSV)**")
@@ -1130,6 +1140,9 @@ def main() -> None:
                                     )
                                 else:
                                     st.session_state["calibration_concentrations"] = cal_mat
+                                    st.session_state["standard_mix_name"] = None
+                                    st.session_state["standard_mix_mode"] = "nominal"
+                                    st.session_state["standard_mix_levels"] = {}
                                     if istd_updates:
                                         st.session_state["analyte_to_is"] = {
                                             **st.session_state["analyte_to_is"],
@@ -1212,6 +1225,7 @@ def main() -> None:
                                 }
                                 gen_mat = build_standard_mix_matrix(batch, picked_mix_obj, lvl_map, mode=mix_mode)
                                 st.session_state["standard_mix_name"] = sel_mix_key
+                                st.session_state["standard_mix_mode"] = mix_mode
                                 st.session_state["standard_mix_levels"] = lvl_map
                                 st.session_state["calibration_concentrations"] = gen_mat
                                 st.session_state["cal_editor_nonce"] = cal_nonce + 1
@@ -1222,13 +1236,21 @@ def main() -> None:
                         else:
                             st.info("Classify CalBlk/CalStd samples in Tab 1 to use StandardMix.")
 
-                    if active_profile is not None and active_profile.calibration_table:
+                    if has_prof_cal and active_profile is not None:
                         with src_cols[2]:
                             st.markdown("**C. Apply from `LabProfile`**")
-                            st.caption(
-                                f"Profile **{active_profile.name}** defines "
-                                f"**{len(active_profile.calibration_table)}** calibration level(s)."
-                            )
+                            if active_profile.calibration_mix_name:
+                                st.caption(
+                                    f"Profile **{active_profile.name}** uses mix "
+                                    f"**{active_profile.calibration_mix_name}** "
+                                    f"({active_profile.calibration_mix_mode}) + "
+                                    f"**{len(active_profile.calibration_table)}** override level(s)."
+                                )
+                            else:
+                                st.caption(
+                                    f"Profile **{active_profile.name}** defines "
+                                    f"**{len(active_profile.calibration_table)}** calibration level(s)."
+                                )
                             if profile_cal_matches:
                                 st.success(f"Auto-matched **{len(profile_cal_matches)}** standard(s) on load.")
                             if st.button(
@@ -1337,7 +1359,7 @@ def main() -> None:
                             "LoQ (ug/L)": st.column_config.NumberColumn("LoQ (ug/L)", min_value=0.0, format="%.4f"),
                         },
                     )
-                    mm1, mm2, _ = st.columns([1.4, 1.4, 2.5])
+                    mm1, mm2, mm3, _ = st.columns([1.4, 1.4, 1.4, 1.2])
                     if mm1.button(
                         "Apply analyte settings",
                         type="primary",
@@ -1351,6 +1373,20 @@ def main() -> None:
                         st.session_state["_pending_toast"] = "Updated analyte ISTDs, weightings, and LoQs."
                         st.rerun()
                     if mm2.button(
+                        "Auto-assign best ISTD",
+                        icon=":material/hub:",
+                        key="btn_tab2_auto_istd",
+                        help=FIELD_HELP["auto_assign_istd"],
+                    ):
+                        auto_map = auto_assign_best_istds(batch)
+                        if auto_map:
+                            st.session_state["analyte_to_is"] = auto_map
+                            st.session_state["method_editor_nonce"] = method_nonce + 1
+                            st.session_state["_pending_toast"] = f"Auto-assigned ISTDs for {len(auto_map)} analyte(s)."
+                            st.rerun()
+                        else:
+                            st.info("No ISTD columns available. Mark one or more ISTD columns in Tab 0 first.")
+                    if mm3.button(
                         "Suggest LoQs from blanks",
                         icon=":material/auto_fix_high:",
                         key="btn_tab2_suggest_loq",
@@ -1366,6 +1402,25 @@ def main() -> None:
 
                 with st.expander("Save current setup as LabProfile (.toml)", expanded=False, icon=":material/badge:"):
                     st.caption(FIELD_HELP["lab_profile_export"])
+                    eff_mix_name = st.session_state.get("standard_mix_name") or (
+                        active_profile.calibration_mix_name if active_profile is not None else None
+                    )
+                    eff_mix_mode: Literal["nominal", "dilution"] = (
+                        "dilution"
+                        if (
+                            st.session_state.get("standard_mix_name")
+                            and st.session_state.get("standard_mix_mode") == "dilution"
+                        )
+                        or (
+                            not st.session_state.get("standard_mix_name")
+                            and active_profile is not None
+                            and active_profile.calibration_mix_mode == "dilution"
+                        )
+                        else "nominal"
+                    )
+                    eff_mix_levels = st.session_state.get("standard_mix_levels") or (
+                        active_profile.calibration_mix_levels if active_profile is not None else None
+                    )
                     quick_profile = LabProfile.from_batch(
                         batch,
                         proc,
@@ -1373,6 +1428,10 @@ def main() -> None:
                         short_name=str(st.session_state["lab_short_name"]).strip() or None,
                         instrument_loqs=st.session_state["instrument_loqs"],
                         qc_limits=st.session_state["qc_limits"],
+                        standard_mixes=active_profile.standard_mixes if active_profile is not None else None,
+                        standard_mix_name=eff_mix_name,
+                        standard_mix_mode=eff_mix_mode,
+                        standard_mix_levels=eff_mix_levels,
                         high_analytes=st.session_state["high_analytes"],
                         low_analytes=st.session_state["low_analytes"],
                         high_units=str(st.session_state["high_units"]),
@@ -1712,8 +1771,31 @@ def main() -> None:
                     key_elem_p = pc1.checkbox("Key ISTDs by element symbol", value=True, key="p_key_elem")
                     inc_wt_p = pc1.checkbox("Include per-analyte weightings", value=True, key="p_inc_wt")
                     inc_loq_p = pc2.checkbox("Include instrumental LoQs", value=True, key="p_inc_loq")
-                    inc_cal_p = pc2.checkbox("Include calibration table", value=True, key="p_inc_cal")
+                    inc_cal_p = pc2.checkbox("Include calibration table / mix", value=True, key="p_inc_cal")
+                    key_cal_elem_p = pc2.checkbox(
+                        "Key calibration table by element symbol", value=True, key="p_key_cal"
+                    )
                     inc_grp_p = pc2.checkbox("Include high/low analyte groups", value=True, key="p_inc_grp")
+
+                    exp_mix_name = st.session_state.get("standard_mix_name") or (
+                        active_profile.calibration_mix_name if active_profile is not None else None
+                    )
+                    exp_mix_mode: Literal["nominal", "dilution"] = (
+                        "dilution"
+                        if (
+                            st.session_state.get("standard_mix_name")
+                            and st.session_state.get("standard_mix_mode") == "dilution"
+                        )
+                        or (
+                            not st.session_state.get("standard_mix_name")
+                            and active_profile is not None
+                            and active_profile.calibration_mix_mode == "dilution"
+                        )
+                        else "nominal"
+                    )
+                    exp_mix_levels = st.session_state.get("standard_mix_levels") or (
+                        active_profile.calibration_mix_levels if active_profile is not None else None
+                    )
 
                     export_profile = LabProfile.from_batch(
                         batch,
@@ -1722,12 +1804,17 @@ def main() -> None:
                         short_name=str(st.session_state.get("lab_short_name", "")).strip() or None,
                         instrument_loqs=st.session_state["instrument_loqs"],
                         qc_limits=st.session_state["qc_limits"],
+                        standard_mixes=active_profile.standard_mixes if active_profile is not None else None,
+                        standard_mix_name=exp_mix_name,
+                        standard_mix_mode=exp_mix_mode,
+                        standard_mix_levels=exp_mix_levels,
                         high_analytes=st.session_state["high_analytes"],
                         low_analytes=st.session_state["low_analytes"],
                         high_units=str(st.session_state["high_units"]),
                         low_units=str(st.session_state["low_units"]),
                         include_istd=inc_istd_p,
                         key_istd_by_element=key_elem_p,
+                        key_calibration_by_element=key_cal_elem_p,
                         include_analyte_weightings=inc_wt_p,
                         include_loqs=inc_loq_p,
                         include_calibration_table=inc_cal_p,

@@ -405,3 +405,90 @@ def test_run_recipe_generic_column_mapping_roundtrip_and_codegen() -> None:
     assert "sample_col='Vial'" in script_src
     assert "analyte_cols=['Cr', 'Pb208']" in script_src
     assert "istd_cols=['Rh103']" in script_src
+
+
+def test_lab_profile_hybrid_calibration_mix_and_cross_batch_expansion(tmp_path: Path) -> None:
+    # Monday batch measures only Cr52, Cu63, Pb208 + single-element Hg202 from Merck_Certipur_VI
+    monday = Batch("MondayRun")
+    for name, elem, mass in [("Cr52", "Cr", 52), ("Cu63", "Cu", 63), ("Pb208", "Pb", 208), ("Hg202", "Hg", 202)]:
+        monday.add_analyte(Analyte(name, elem, mass))
+    monday.add_analyte(Analyte("Rh103", "Rh", 103, is_internal_standard=True))
+
+    mix_levels = {"S0": 0.0, "S1": 1.0, "S2": 10.0}
+    for idx, (sid, nom) in enumerate(mix_levels.items(), start=1):
+        s = Sample(sid, SampleType.BLANK if nom == 0.0 else SampleType.STANDARD, sample_name=sid, level=float(idx))
+        s.known_concentrations = {"Cr52": nom, "Cu63": nom, "Pb208": nom, "Hg202": nom * 0.2}
+        monday.add_sample(s)
+    # Tweak Cr52 at S2 manually so only the tweaked Cr + absent Hg appear in calibration_table overrides
+    monday.get_sample("S2").known_concentrations["Cr52"] = 12.5
+
+    custom_mixes = {"MyExtra": StandardMix("MyExtra", {"Au": 10.0}, reference_element="Au")}
+    prof = LabProfile.from_batch(
+        monday,
+        name="Hybrid Lab",
+        standard_mixes=custom_mixes,
+        standard_mix_name="Merck_Certipur_VI",
+        standard_mix_mode="nominal",
+        standard_mix_levels=mix_levels,
+        key_calibration_by_element=True,
+    )
+    assert prof.calibration_mix_name == "Merck_Certipur_VI"
+    assert prof.calibration_mix_levels == {"1": 0.0, "2": 1.0, "3": 10.0}
+    # Untouched mix elements (Cu, Pb) are NOT bloated into calibration_table
+    assert "Cu" not in prof.calibration_table.get("3", {})
+    assert "Pb" not in prof.calibration_table.get("3", {})
+    # Single-element Hg addition and tweaked Cr override ARE saved by element symbol
+    assert prof.calibration_table["2"] == {"Hg": pytest.approx(0.2)}
+    assert prof.calibration_table["3"] == {"Cr": pytest.approx(12.5), "Hg": pytest.approx(2.0)}
+    assert "MyExtra" in prof.standard_mixes
+
+    # Round-trip via TOML
+    toml_path = tmp_path / "hybrid_profile.toml"
+    prof.save_toml(toml_path)
+    reloaded = LabProfile.from_toml(toml_path)
+    assert reloaded.calibration_mix_name == "Merck_Certipur_VI"
+    assert reloaded.calibration_mix_mode == "nominal"
+    assert reloaded.calibration_mix_levels == {"1": 0.0, "2": 1.0, "3": 10.0}
+    assert "MyExtra" in reloaded.standard_mixes
+
+    # Thursday batch adds brand-new elements from the bottle (Cd111, Co59, V51) + alternate isotope Cr53 + Hg202
+    thursday = Batch("ThursdayRun")
+    for name, elem, mass in [
+        ("Cd111", "Cd", 111),
+        ("Co59", "Co", 59),
+        ("V51", "V", 51),
+        ("Cr53", "Cr", 53),
+        ("Hg202", "Hg", 202),
+    ]:
+        thursday.add_analyte(Analyte(name, elem, mass))
+    for idx in (1, 2, 3):
+        thursday.add_sample(
+            Sample(f"STD_{idx}", SampleType.BLANK if idx == 1 else SampleType.STANDARD, level=float(idx))
+        )
+
+    matched = reloaded.apply_to_batch(thursday, overwrite_calibration=False)
+    assert matched == {"STD_1": "1", "STD_2": "2", "STD_3": "3"}
+    s3 = thursday.get_sample("STD_3")
+    assert s3.known_concentrations["Cd111"] == pytest.approx(10.0)
+    assert s3.known_concentrations["Co59"] == pytest.approx(10.0)
+    assert s3.known_concentrations["V51"] == pytest.approx(10.0)
+    assert s3.known_concentrations["Cr53"] == pytest.approx(12.5)  # element-keyed tweak overlaid!
+    assert s3.known_concentrations["Hg202"] == pytest.approx(2.0)  # single-element addition overlaid!
+
+    # Verify dilution mode round-trip and expansion (Fe stock 100 mg/L / DF 1000 * 1000 = 100 ug/L)
+    dil_prof = LabProfile(
+        name="Dilution Mix Lab",
+        calibration_mix_name="Merck_Certipur_VI",
+        calibration_mix_mode="dilution",
+        calibration_mix_levels={"1": 0.0, "2": 1000.0},
+    )
+    dil_reloaded = LabProfile.from_toml_text(dil_prof.to_toml())
+    assert dil_reloaded.calibration_mix_mode == "dilution"
+    b_dil = Batch("DilBatch")
+    b_dil.add_analyte(Analyte("Fe56", "Fe", 56))
+    b_dil.add_analyte(Analyte("Cr52", "Cr", 52))
+    b_dil.add_sample(Sample("B0", SampleType.BLANK, level=1.0))
+    b_dil.add_sample(Sample("D1", SampleType.STANDARD, level=2.0))
+    dil_reloaded.apply_calibration_table(b_dil)
+    assert b_dil.get_sample("D1").known_concentrations["Fe56"] == pytest.approx(100.0)
+    assert b_dil.get_sample("D1").known_concentrations["Cr52"] == pytest.approx(10.0)

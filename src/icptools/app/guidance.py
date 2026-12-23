@@ -44,6 +44,10 @@ FIELD_HELP: Dict[str, str] = {
     "cal_matrix": "Editable analyte × standard concentration grid in ug/L. Leave a cell blank if that analyte is not calibrated in that vial.",
     "cal_file_upload_tab": "Upload an Agilent CAL.xlsx or a wide CSV/Excel calibration table (Analyte column + standard level/ID columns) to fill the matrix.",
     "analyte_method_table": "Bulk-edit assigned internal standards, per-analyte weighting overrides, and instrumental LoQs (ug/L) for all analytes at once.",
+    "auto_assign_istd": (
+        "Automatically pairs each analyte with the best available ISTD: prefers matching gas mode first, "
+        "then nearest atomic/isotope mass."
+    ),
     "lab_profile_export": "Save your current method setup (ISTDs, weightings, LoQs, calibration table, and split groups) as a reusable LabProfile.toml.",
     "report_mode": "Choose single-sheet Standard, 3-sheet Split Dilution (high/low), or auto-ranging Multi-Dilution.",
     "offline_html": "Embed Plotly JS directly inside the HTML file (~4 MB larger, works completely offline).",
