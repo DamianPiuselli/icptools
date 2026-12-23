@@ -1,28 +1,28 @@
-import pytest
 from pathlib import Path
+
+import pytest
+
 from icptools import (
-    Batch,
-    Sample,
     Analyte,
-    StandardMix,
+    Batch,
     Processor,
-    get_calibration_summary,
-    generate_reports,
+    Sample,
     SampleMatrix,
     SampleType,
-    parse_agilent_counts,
-    parse_agilent_calibration,
+    StandardMix,
     apply_calibration_table,
-    parse_sample_prep,
-    apply_sample_prep,
+    get_calibration_summary,
+    parse_agilent_calibration,
+    parse_agilent_counts,
 )
 
 REAL_DATA_PATH = Path("local_data/20 y 22 -2026   pellets y lodos/fq count.xlsx")
 
+
 @pytest.mark.skipif(not REAL_DATA_PATH.exists(), reason="Real test data not found in local_data")
 def test_parse_agilent_counts_real_batch():
     batch = parse_agilent_counts(REAL_DATA_PATH)
-    
+
     # Check Analytes and ISTDs
     assert "Cr52" in batch.analytes
     assert "Fe56" in batch.analytes
@@ -31,7 +31,7 @@ def test_parse_agilent_counts_real_batch():
     assert "Cd111" in batch.analytes
     assert "Hg201" in batch.analytes
     assert "Pb208" in batch.analytes
-    
+
     assert "Sc45" in batch.analytes
     assert batch.analytes["Sc45"].is_internal_standard is True
     assert "Tb159" in batch.analytes
@@ -48,64 +48,89 @@ def test_parse_agilent_counts_real_batch():
     # Test StandardMix application (Certipur VI)
     certipur_vi = StandardMix(
         name="Certipur_VI",
-        stock_concentrations={
-            "Cr": 10.0, "Cu": 10.0, "Cd": 10.0, "Pb": 10.0,
-            "Fe": 100.0, "Zn": 100.0
-        },
-        reference_element="Cr"
+        stock_concentrations={"Cr": 10.0, "Cu": 10.0, "Cd": 10.0, "Pb": 10.0, "Fe": 100.0, "Zn": 100.0},
+        reference_element="Cr",
     )
     batch.apply_standard_mix(
         certipur_vi,
         levels={
-            "S0": 0.0, "S1": 0.1, "S2": 0.3, "S3": 1.0, "S4": 5.0,
-            "S5": 10.0, "S6": 20.0, "S7": 50.0, "S8": 100.0, "S9": 250.0
-        }
+            "S0": 0.0,
+            "S1": 0.1,
+            "S2": 0.3,
+            "S3": 1.0,
+            "S4": 5.0,
+            "S5": 10.0,
+            "S6": 20.0,
+            "S7": 50.0,
+            "S8": 100.0,
+            "S9": 250.0,
+        },
     )
 
     assert s1.known_concentrations["Cr52"] == pytest.approx(0.1)
-    assert s1.known_concentrations["Fe56"] == pytest.approx(1.0) # 10x higher
+    assert s1.known_concentrations["Fe56"] == pytest.approx(1.0)  # 10x higher
     s9 = batch.get_sample("S9")
     assert s9.known_concentrations["Cr52"] == pytest.approx(250.0)
     assert s9.known_concentrations["Fe56"] == pytest.approx(2500.0)
 
     # Test piecewise calibration for Hg
     batch.assign_calibration(
-        analyte="Hg201",
-        standards={"hg bco": 0.0, "hg 1": 1.0, "hg 10": 10.0, "hg 20": 20.0},
-        internal_standard="Tb159"
+        analyte="Hg201", standards={"hg bco": 0.0, "hg 1": 1.0, "hg 10": 10.0, "hg 20": 20.0}, internal_standard="Tb159"
     )
-    
+
     # Process
     proc = Processor(batch)
     proc.process()
-    
+
     # Check calibration fits
     cal_summary = get_calibration_summary(proc)
-    assert len(cal_summary) == 7 # 7 analytes
+    assert len(cal_summary) == 7  # 7 analytes
     for _, row in cal_summary.iterrows():
         assert row["Fit Successful"] is True
         assert row["R-squared"] > 0.99
 
+
 def test_parse_agilent_counts_synthetic(tmp_path):
     import pandas as pd
+
     excel_file = tmp_path / "mock_counts.xlsx"
-    
+
     # Construct mock Agilent MassHunter layout
     headers = [
-        "Sample", "Unnamed: 1", "Unnamed: 2", "Unnamed: 3", "Unnamed: 4", "Unnamed: 5", "Unnamed: 6", "Unnamed: 7",
-        "52  Cr  [ He ] ", "Unnamed: 9", "45  Sc ( ISTD )  [ He ] ", "Unnamed: 11"
+        "Sample",
+        "Unnamed: 1",
+        "Unnamed: 2",
+        "Unnamed: 3",
+        "Unnamed: 4",
+        "Unnamed: 5",
+        "Unnamed: 6",
+        "Unnamed: 7",
+        "52  Cr  [ He ] ",
+        "Unnamed: 9",
+        "45  Sc ( ISTD )  [ He ] ",
+        "Unnamed: 11",
     ]
     row0 = [
-        None, "Rjct", "Data File", "Acq. Date-Time", "Type", "Level", "Sample Name", "ISTD Conc.",
-        "CPS", "CPS RSD", "CPS", "CPS RSD"
+        None,
+        "Rjct",
+        "Data File",
+        "Acq. Date-Time",
+        "Type",
+        "Level",
+        "Sample Name",
+        "ISTD Conc.",
+        "CPS",
+        "CPS RSD",
+        "CPS",
+        "CPS RSD",
     ]
     row1 = [None, False, "001CALB.d", "2026-01-01", "CalBlk", 1.0, "S0", "Level1", 100.0, 1.0, 50000.0, 1.0]
     row2 = [None, False, "002CALS.d", "2026-01-01", "CalStd", 2.0, "S1", "Level2", 5000.0, 1.0, 50000.0, 1.0]
     row3 = [None, False, "003SMPL.d", "2026-01-01", "Sample", None, "Sample1", "Level1", 2500.0, 1.0, 50000.0, 1.0]
-    
+
     df = pd.DataFrame([row0, row1, row2, row3], columns=headers)
     df.to_excel(excel_file, index=False)
-    
+
     batch = parse_agilent_counts(excel_file)
     assert "Cr52" in batch.analytes
     assert "Sc45" in batch.analytes
@@ -115,39 +140,52 @@ def test_parse_agilent_counts_synthetic(tmp_path):
     assert batch.get_sample("S1").sample_type == SampleType.STANDARD
     assert batch.get_sample("Sample1").sample_type == SampleType.UNKNOWN
 
+
 def test_export_excel_formula_report(tmp_path):
     import openpyxl
-    from icptools import Batch, Sample, Analyte, SampleType, SampleMatrix, export_excel_formula_report
-    
+
+    from icptools import Analyte, Batch, Sample, SampleMatrix, SampleType, export_excel_formula_report
+
     batch = Batch(name="TestBatch")
     batch.add_analyte(Analyte("Cr52", "Cr", 52))
     batch.add_analyte(Analyte("Sc45", "Sc", 45, is_internal_standard=True))
     batch.analyte_to_is["Cr52"] = "Sc45"
-    
+
     # Add 2 standards
-    s0 = Sample("S0", SampleType.BLANK, raw_intensities={"Cr52": 100.0, "Sc45": 50000.0}, is_corrected_intensities={"Cr52": 0.002})
+    s0 = Sample(
+        "S0",
+        SampleType.BLANK,
+        raw_intensities={"Cr52": 100.0, "Sc45": 50000.0},
+        is_corrected_intensities={"Cr52": 0.002},
+    )
     s0.known_concentrations["Cr52"] = 0.0
-    s1 = Sample("S1", SampleType.STANDARD, raw_intensities={"Cr52": 5000.0, "Sc45": 50000.0}, is_corrected_intensities={"Cr52": 0.100})
+    s1 = Sample(
+        "S1",
+        SampleType.STANDARD,
+        raw_intensities={"Cr52": 5000.0, "Sc45": 50000.0},
+        is_corrected_intensities={"Cr52": 0.100},
+    )
     s1.known_concentrations["Cr52"] = 10.0
     batch.add_sample(s0)
     batch.add_sample(s1)
-    
+
     # Add unknown sample
-    u1 = Sample("UNK1", SampleType.UNKNOWN, matrix=SampleMatrix.LIQUID, raw_intensities={"Cr52": 2500.0, "Sc45": 50000.0}, dilution_factor=2.0)
-    batch.add_sample(u1)
-    
-    out_xlsx = tmp_path / "formula_report.xlsx"
-    export_excel_formula_report(
-        batch=batch,
-        output_path=out_xlsx,
-        instrument_loqs={"Cr52": 0.5},
-        analytes=["Cr52"]
+    u1 = Sample(
+        "UNK1",
+        SampleType.UNKNOWN,
+        matrix=SampleMatrix.LIQUID,
+        raw_intensities={"Cr52": 2500.0, "Sc45": 50000.0},
+        dilution_factor=2.0,
     )
-    
+    batch.add_sample(u1)
+
+    out_xlsx = tmp_path / "formula_report.xlsx"
+    export_excel_formula_report(batch=batch, output_path=out_xlsx, instrument_loqs={"Cr52": 0.5}, analytes=["Cr52"])
+
     assert out_xlsx.exists()
     wb = openpyxl.load_workbook(out_xlsx, data_only=False)
     ws = wb.active
-    
+
     # Verify formulas exist
     formulas_found = [cell.value for row in ws.iter_rows() for cell in row if str(cell.value or "").startswith("=")]
     assert any("SLOPE" in str(f) for f in formulas_found)
@@ -155,14 +193,15 @@ def test_export_excel_formula_report(tmp_path):
     assert any("RSQ" in str(f) for f in formulas_found)
     assert any("IF" in str(f) for f in formulas_found)
 
+
 def test_parse_calibration_and_blank_offset(tmp_path):
     import pandas as pd
+
     from icptools import (
-        parse_agilent_counts,
-        parse_agilent_calibration,
-        apply_calibration_table,
         Processor,
-        SampleMatrix,
+        apply_calibration_table,
+        parse_agilent_calibration,
+        parse_agilent_counts,
     )
 
     counts_file = tmp_path / "counts.xlsx"
@@ -177,13 +216,80 @@ def test_parse_calibration_and_blank_offset(tmp_path):
 
     # 2. Mock FQ COUNTS.xlsx
     cnt_cols = [
-        "Sample", "Unnamed: 1", "Unnamed: 2", "Unnamed: 3", "Unnamed: 4", "Unnamed: 5", "Unnamed: 6", "Unnamed: 7", "Unnamed: 8",
-        "52  Cr  [ He ] ", "Unnamed: 10", "45  Sc ( ISTD )  [ He ] ", "Unnamed: 12"
+        "Sample",
+        "Unnamed: 1",
+        "Unnamed: 2",
+        "Unnamed: 3",
+        "Unnamed: 4",
+        "Unnamed: 5",
+        "Unnamed: 6",
+        "Unnamed: 7",
+        "Unnamed: 8",
+        "52  Cr  [ He ] ",
+        "Unnamed: 10",
+        "45  Sc ( ISTD )  [ He ] ",
+        "Unnamed: 12",
     ]
-    row0_cnt = [None, "Rjct", "Data File", "Acq. Date-Time", "Type", "Level", "Sample Name", "ISTD Conc.", "Comment", "CPS", "CPS RSD", "CPS", "CPS RSD"]
-    row1_cnt = [None, False, "001CALB.d", "2026-01-01", "CalBlk", 1.0, "S0", "Level1", None, 100.0, 1.0, 10000.0, 1.0] # ratio = 0.01
-    row2_cnt = [None, False, "002CALS.d", "2026-01-01", "CalStd", 2.0, "S1", "Level2", None, 1100.0, 1.0, 10000.0, 1.0] # ratio = 0.11 (slope = 0.01)
-    row3_cnt = [None, False, "003SMPL.d", "2026-01-01", "Sample", None, "Sample1", "Level1", "DIL 1.100", 600.0, 1.0, 10000.0, 1.0] # ratio = 0.06 -> net ratio = 0.05 -> conc = 5.0 -> diluted = 500.0
+    row0_cnt = [
+        None,
+        "Rjct",
+        "Data File",
+        "Acq. Date-Time",
+        "Type",
+        "Level",
+        "Sample Name",
+        "ISTD Conc.",
+        "Comment",
+        "CPS",
+        "CPS RSD",
+        "CPS",
+        "CPS RSD",
+    ]
+    row1_cnt = [
+        None,
+        False,
+        "001CALB.d",
+        "2026-01-01",
+        "CalBlk",
+        1.0,
+        "S0",
+        "Level1",
+        None,
+        100.0,
+        1.0,
+        10000.0,
+        1.0,
+    ]  # ratio = 0.01
+    row2_cnt = [
+        None,
+        False,
+        "002CALS.d",
+        "2026-01-01",
+        "CalStd",
+        2.0,
+        "S1",
+        "Level2",
+        None,
+        1100.0,
+        1.0,
+        10000.0,
+        1.0,
+    ]  # ratio = 0.11 (slope = 0.01)
+    row3_cnt = [
+        None,
+        False,
+        "003SMPL.d",
+        "2026-01-01",
+        "Sample",
+        None,
+        "Sample1",
+        "Level1",
+        "DIL 1.100",
+        600.0,
+        1.0,
+        10000.0,
+        1.0,
+    ]  # ratio = 0.06 -> net ratio = 0.05 -> conc = 5.0 -> diluted = 500.0
     df_cnt = pd.DataFrame([row0_cnt, row1_cnt, row2_cnt, row3_cnt], columns=cnt_cols)
     df_cnt.to_excel(counts_file, index=False)
 
@@ -209,12 +315,14 @@ def test_parse_calibration_and_blank_offset(tmp_path):
     assert s_unk.instrument_concentrations["Cr52"] == pytest.approx(5.0)
     assert s_unk.final_concentrations["Cr52"] == pytest.approx(500.0)
 
+
 def test_export_split_dilution_report(tmp_path):
     import openpyxl
+
     from icptools import (
+        Analyte,
         Batch,
         Sample,
-        Analyte,
         SampleType,
         export_split_dilution_report,
         generate_split_dilution_report,
@@ -285,26 +393,60 @@ def test_export_split_dilution_report(tmp_path):
 def test_parse_agilent_counts_multi_gas_and_rsds(tmp_path):
     """Test multi-gas collision disambiguation and CPS RSD extraction."""
     import pandas as pd
+
     excel_file = tmp_path / "multi_gas_counts.xlsx"
 
     # Multi-gas header: Fe measured in both [ No Gas ] and [ He ]
     headers = [
-        "Sample", "Unnamed: 1", "Unnamed: 2", "Unnamed: 3", "Unnamed: 4", "Unnamed: 5", "Unnamed: 6", "Unnamed: 7", "Unnamed: 8",
-        "56  Fe  [ No Gas ] ", "Unnamed: 10",
-        "56  Fe  [ He ] ", "Unnamed: 12",
-        "45  Sc ( ISTD )  [ He ] ", "Unnamed: 14",
+        "Sample",
+        "Unnamed: 1",
+        "Unnamed: 2",
+        "Unnamed: 3",
+        "Unnamed: 4",
+        "Unnamed: 5",
+        "Unnamed: 6",
+        "Unnamed: 7",
+        "Unnamed: 8",
+        "56  Fe  [ No Gas ] ",
+        "Unnamed: 10",
+        "56  Fe  [ He ] ",
+        "Unnamed: 12",
+        "45  Sc ( ISTD )  [ He ] ",
+        "Unnamed: 14",
     ]
     row0 = [
-        None, "Rjct", "Data File", "Acq. Date-Time", "Type", "Level", "Sample Name", "Comment", "Dilution",
-        "CPS", "CPS RSD",
-        "CPS", "CPS RSD",
-        "CPS", "CPS RSD",
+        None,
+        "Rjct",
+        "Data File",
+        "Acq. Date-Time",
+        "Type",
+        "Level",
+        "Sample Name",
+        "Comment",
+        "Dilution",
+        "CPS",
+        "CPS RSD",
+        "CPS",
+        "CPS RSD",
+        "CPS",
+        "CPS RSD",
     ]
     row1 = [
-        None, False, "001SMPL.d", "2026-01-01", "Sample", None, "Sample_MultiGas", "x25", 25.0,
-        150000.0, 1.25,
-        12000.0, 0.85,
-        48000.0, 0.95,
+        None,
+        False,
+        "001SMPL.d",
+        "2026-01-01",
+        "Sample",
+        None,
+        "Sample_MultiGas",
+        "x25",
+        25.0,
+        150000.0,
+        1.25,
+        12000.0,
+        0.85,
+        48000.0,
+        0.95,
     ]
 
     df = pd.DataFrame([row0, row1], columns=headers)
@@ -328,13 +470,14 @@ def test_parse_agilent_counts_multi_gas_and_rsds(tmp_path):
 def test_parse_agilent_calibration_mixed_units_and_blank(tmp_path):
     """Test unit normalization (ppm -> ug/L) and CalBlk without level number."""
     import pandas as pd
+
     cal_file = tmp_path / "mixed_cal.xlsx"
 
     # Calibration table with Na in ppm (mg/L) and Cr in ppb (ug/L)
     headers = ["Analyte", "ISTD", "Units", "Level 1", "Level 2", "Level 3"]
     row0 = ["Name", "ISTD", "Units", "Level 1", "Level 2", "Level 3"]
     row_na = ["Na", "Sc", "ppm", 0.0, 10.0, 50.0]  # 0, 10,000, 50,000 ug/L
-    row_cr = ["Cr", "Sc", "ppb", 0.0, 1.0, 20.0]   # 0, 1, 20 ug/L
+    row_cr = ["Cr", "Sc", "ppb", 0.0, 1.0, 20.0]  # 0, 1, 20 ug/L
     df_cal = pd.DataFrame([row0, row_na, row_cr], columns=headers)
     df_cal.to_excel(cal_file, index=False)
 
@@ -373,21 +516,24 @@ def test_parse_agilent_calibration_mixed_units_and_blank(tmp_path):
 def test_apply_sample_prep_excel_and_csv(tmp_path):
     """Test importing sample prep metadata from CSV and Excel with Spanish column names."""
     import pandas as pd
-    from icptools.parsers.prep import parse_sample_prep, apply_sample_prep
+
+    from icptools.parsers.prep import apply_sample_prep, parse_sample_prep
 
     prep_csv = tmp_path / "sample_prep.csv"
 
     # CSV with Spanish headers
-    prep_df = pd.DataFrame({
-        "Muestra": ["MUESTRA_01", "MUESTRA_02", "MBLK_SUELOS"],
-        "Matriz": ["Solida", "Solida", "Solida"],
-        "Masa (g)": [0.5234, 0.4981, 0.5000],
-        "Volumen (mL)": [50.0, 50.0, 50.0],
-        "% Humedad": [18.5, 22.0, 0.0],
-        "Factor Dilución": [1.0, 5.0, 1.0],
-        "Lote": ["LOTE_01", "LOTE_01", "LOTE_01"],
-        "Tipo Muestra": ["Sample", "Sample", "Blanco Metodo"],
-    })
+    prep_df = pd.DataFrame(
+        {
+            "Muestra": ["MUESTRA_01", "MUESTRA_02", "MBLK_SUELOS"],
+            "Matriz": ["Solida", "Solida", "Solida"],
+            "Masa (g)": [0.5234, 0.4981, 0.5000],
+            "Volumen (mL)": [50.0, 50.0, 50.0],
+            "% Humedad": [18.5, 22.0, 0.0],
+            "Factor Dilución": [1.0, 5.0, 1.0],
+            "Lote": ["LOTE_01", "LOTE_01", "LOTE_01"],
+            "Tipo Muestra": ["Sample", "Sample", "Blanco Metodo"],
+        }
+    )
     prep_df.to_csv(prep_csv, index=False)
 
     parsed = parse_sample_prep(prep_csv)
@@ -419,8 +565,3 @@ def test_apply_sample_prep_excel_and_csv(tmp_path):
 
     assert mb.sample_type == SampleType.METHOD_BLANK
     assert mb.prep_group == "LOTE_01"
-
-
-
-
-

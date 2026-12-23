@@ -11,14 +11,16 @@ NOTE FOR DEVELOPERS & AGENTS:
 Following icptools best practices, this processing script is co-located with the raw data files
 (CAL.xlsx and FQ_COUNTS.xlsx) to serve as reproducible documentation of analytical data provenance.
 """
+
 from pathlib import Path
+
 from icptools import (
-    parse_agilent_counts,
-    parse_agilent_calibration,
-    apply_calibration_table,
     Processor,
+    apply_calibration_table,
     export_split_dilution_report,
     get_calibration_summary,
+    parse_agilent_calibration,
+    parse_agilent_counts,
 )
 
 # 1. Define folder path (co-located script pattern)
@@ -90,7 +92,7 @@ def main():
         exclude_washes=True,
     )
 
-    print(f"Reporte generado exitosamente con fórmulas nativas vivas en:")
+    print("Reporte generado exitosamente con fórmulas nativas vivas en:")
     print(f"  {OUTPUT_REPORT.resolve()}")
 
 

@@ -1,56 +1,70 @@
 """
 Parser and loader for sample preparation logs and weight sheets (CSV / Excel).
 """
+
 import re
 import warnings
 from pathlib import Path
-from typing import Dict, List, Optional, Union
+from typing import Optional, Union
+
 import pandas as pd
 
-from ..models import Batch, Sample, SampleMatrix, SampleType
+from ..models import Batch, SampleMatrix, SampleType
 
 COLUMN_SYNONYMS = {
-    "sample_id": [
-        "sample id", "sample_id", "sample", "muestra", "id", "identificador", "codigo", "código"
-    ],
-    "matrix": [
-        "matrix", "matriz", "sample matrix", "tipo matriz", "tipo de matriz"
-    ],
-    "mass": [
-        "mass (g)", "mass", "masa (g)", "masa", "peso (g)", "peso", "weight (g)", "weight"
-    ],
+    "sample_id": ["sample id", "sample_id", "sample", "muestra", "id", "identificador", "codigo", "código"],
+    "matrix": ["matrix", "matriz", "sample matrix", "tipo matriz", "tipo de matriz"],
+    "mass": ["mass (g)", "mass", "masa (g)", "masa", "peso (g)", "peso", "weight (g)", "weight"],
     "percent_humidity": [
-        "% humidity", "humidity (%)", "humidity", "% humedad", "humedad (%)", "humedad", "moisture", "% moisture"
+        "% humidity",
+        "humidity (%)",
+        "humidity",
+        "% humedad",
+        "humedad (%)",
+        "humedad",
+        "moisture",
+        "% moisture",
     ],
     "final_volume": [
-        "final volume (ml)", "volume (ml)", "volumen (ml)", "vol (ml)", "final volume", "volume", "volumen"
+        "final volume (ml)",
+        "volume (ml)",
+        "volumen (ml)",
+        "vol (ml)",
+        "final volume",
+        "volume",
+        "volumen",
     ],
     "dilution_factor": [
-        "dilution factor", "dilution", "factor dilucion", "factor dilución", "dilución", "dilucion", "df"
+        "dilution factor",
+        "dilution",
+        "factor dilucion",
+        "factor dilución",
+        "dilución",
+        "dilucion",
+        "df",
     ],
     "prep_group": [
-        "prep group", "prepgroup", "lote", "batch digestión", "grupo prep", "lote digestión", "digestion batch"
+        "prep group",
+        "prepgroup",
+        "lote",
+        "batch digestión",
+        "grupo prep",
+        "lote digestión",
+        "digestion batch",
     ],
-    "sample_type": [
-        "sample type", "type", "tipo", "tipo muestra"
-    ],
-    "requested_analytes": [
-        "requested analytes", "analitos", "analytes", "elements", "elementos"
-    ]
+    "sample_type": ["sample type", "type", "tipo", "tipo muestra"],
+    "requested_analytes": ["requested analytes", "analitos", "analytes", "elements", "elementos"],
 }
 
 
-def parse_sample_prep(
-    file_path_or_df: Union[str, Path, pd.DataFrame],
-    sheet_name: Union[str, int] = 0
-) -> pd.DataFrame:
+def parse_sample_prep(file_path_or_df: Union[str, Path, pd.DataFrame], sheet_name: Union[str, int] = 0) -> pd.DataFrame:
     """
     Parses a sample preparation sheet (Excel or CSV) into a normalized DataFrame.
-    
+
     Args:
         file_path_or_df: Path to .xlsx/.csv file or an existing DataFrame.
         sheet_name: Sheet index or name if Excel (default: 0).
-        
+
     Returns:
         DataFrame with canonical column names: sample_id, mass, percent_humidity,
         final_volume, dilution_factor, prep_group, matrix, sample_type, requested_analytes.
@@ -79,10 +93,7 @@ def parse_sample_prep(
                 break
 
     if "sample_id" not in matched_cols:
-        raise ValueError(
-            f"No sample identification column found in prep file. "
-            f"Columns available: {list(df.columns)}"
-        )
+        raise ValueError(f"No sample identification column found in prep file. Columns available: {list(df.columns)}")
 
     # Build clean DataFrame
     clean_data = []
@@ -113,13 +124,13 @@ def apply_sample_prep(
     """
     Applies sample preparation parameters (mass, volume, humidity, matrix, dilution, prep group)
     from a preparation sheet (Excel, CSV, or DataFrame) onto matching samples in a Batch.
-    
+
     Args:
         batch: The target Batch instance.
         prep_data: Path to prep file (.xlsx/.csv) or DataFrame.
         id_column: Optional explicit ID column name if prep_data is a custom DataFrame.
         sheet_name: Sheet index or name if Excel.
-        
+
     Returns:
         The updated Batch instance.
     """

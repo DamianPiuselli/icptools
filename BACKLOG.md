@@ -1,0 +1,70 @@
+# icptools Development Backlog
+
+Roadmap for evolving **icptools** from a script-first ICP-MS/ICP-OES processing library (`v0.1.0`) into an ISO/IEC 17025-aligned, browser-ready analytical workbench (`v1.0`) while preserving live native Excel formula reports as the primary deliverable.
+
+---
+
+## Phase 0: Agent-Driven Development Setup
+
+- [x] **Golden Numerical & Excel Formula Regression Suite (`tests/golden/`)**
+  - Freeze deterministic `v0.1.0` outputs (`environmental_water_ols`, `environmental_water_blank_offset`, `synthetic_mixed_matrix`, `solid_moisture_and_qc`) to `1e-12` tolerance, plus headless LibreOffice Excel formula parity checks (`0` errors).
+- [x] **Modern Toolchain & CI (`ruff` + `mypy` + `pytest` + `Makefile`)**
+  - Configure `pyproject.toml` (`requires-python >= 3.10`, `ruff`, incremental `mypy`, `pytest` markers), `Makefile` (`make check`), and GitHub Actions workflows (`.github/workflows/lint.yml`, `.github/workflows/main.yml`).
+- [x] **Specs, Workflow Skill & Agent Rules**
+  - Add `docs/specs/TEMPLATE.md`, `.agents/skills/icptools-dev-workflow/SKILL.md`, this slice-by-slice backlog, and update `AGENTS.md` with relative links and developer pipeline guidance.
+
+---
+
+## Phase 1: Core ICP-MS Analytical Engine & Excel Formula Parity
+
+- [ ] **PR 1.1 — Correct Weighted Calibration (`1/x`, `1/x^2`, `blank_offset`), Diagnostics & Native Excel WLS Parity** (`feat/weighted-calibration-parity`)
+  - *Depends on:* Phase 0
+  - *Scope:* Spec in `docs/specs/`; fix `weighting="1/x"` to use true variance weighting ($w_i = 1/\sqrt{x_i}$ in `np.polyfit`, minimizing $\sum \frac{1}{x_i}(y_i - \hat{y}_i)^2$) and add explicit `weighting="1/x^2"` ($w_i = 1/x_i$); add regression diagnostics (`residuals`, `pct_re`, `see`, `max_std_conc`, `min_std_conc`, `bec`) and blank-based LoD/LoQ estimator ($3\sigma/m$, $10\sigma/m$); emit live native Excel WLS formulas verified against Python via headless LibreOffice.
+  - *Acceptance:* LibreOffice-evaluated Excel cells match Python for `none`, `blank_offset`, `1/x`, and `1/x^2`; existing `tests/golden/` unchanged; `make check` passes.
+
+- [ ] **PR 1.2 — Non-Destructive Exclusions, Client Name Mapping & Structured Diagnostics** (`feat/exclusions-and-diagnostics`)
+  - *Depends on:* Phase 0 *(can run in parallel with PR 1.1)*
+  - *Scope:* Spec in `docs/specs/`; add `Sample.excluded: bool = False`, `Sample.client_name: Optional[str] = None`, and `Batch.excluded_cal_points: Dict[str, List[str]]`; create `src/icptools/diagnostics.py` (strict `mypy`) emitting structured ICP-MS alerts (ISTD recovery drift/suppression, high CPS RSD, calibrator `%RE > 15%`, over-range `> Max Std`, significant `MBLK` vs. LoQ, unpaired duplicates).
+  - *Acceptance:* Excluded samples/standards are preserved for audit while omitted from fits/reports; `tests/golden/` unchanged; `make check` passes.
+
+- [ ] **PR 1.3 — In-Memory (`bytes`) I/O, Generic Multi-Vendor Reader & Complete Multi-Dilution QA/QC Sheet** (`feat/inmemory-io-and-generic-reader`)
+  - *Depends on:* PR 1.2
+  - *Scope:* Spec in `docs/specs/`; accept `bytes`/`BytesIO` and sheet selection in `parse_agilent_counts`, `parse_agilent_calibration`, `parse_sample_prep`, and all Excel exporters (`export_excel_formula_report`, `export_split_dilution_report`, `export_multidilution_report`); add `src/icptools/parsers/generic.py` for CSV/TSV/Excel tables (Thermo, PerkinElmer, ICP-OES) with header-row/delimiter detection and column mapping; complete the QA/QC table rendering in `export_multidilution_report(include_qc_sheet=True)`.
+  - *Acceptance:* File-path and in-memory `bytes` paths produce identical `Batch` and workbook outputs; `make check` passes.
+
+---
+
+## Phase 2: Reproducible Profiles, Recipes & HTML Reporting
+
+- [ ] **PR 2.1 — `LabProfile`, `RunRecipe` (TOML), `StandardMix` Catalog & `process_run.py` Generator** (`feat/profiles-and-recipes`)
+  - *Depends on:* PR 1.1, PR 1.2, PR 1.3
+  - *Scope:* Spec in `docs/specs/`; implement `src/icptools/profiles/` (strict `mypy`) with TOML `LabProfile` (lab name/logo, `StandardMix` presets such as Merck Certipur VI, preferred ISTD mappings, default LoQs, QA/QC limits) and deterministic `RunRecipe` (`to_toml`, `from_toml_text`, `apply_to_batch`, `from_batch`); add a generator emitting co-locatable `process_run.py` scripts matching `AGENTS.md`.
+  - *Acceptance:* Round-trip `RunRecipe` replay matches imperative processing to `1e-12`; `make check` passes.
+
+- [ ] **PR 2.2 — Standalone Interactive HTML Report (`Plotly` + `Jinja2`)** (`feat/html-reporting`)
+  - *Depends on:* PR 1.1, PR 1.2
+  - *Scope:* Spec in `docs/specs/`; add `src/icptools/reporting_html.py` and Jinja2 templates using the Cobalt/Navy Light/Dark design system (online & offline Plotly bundle modes); include run KPIs, `< LoQ` client table, calibration curves & `%RE` residuals, ISTD recovery vs. injection order, QA/QC dashboard, and diagnostics alerts.
+  - *Acceptance:* Offline/online HTML renders cleanly with valid self-contained markup; `make check` passes.
+
+---
+
+## Phase 3: Interactive Browser Workbench (`icptools-app`, English UI)
+
+- [ ] **PR 3.1 — Pure-Python Workbench Helpers & Guidance** (`feat/app-helpers-and-guidance`)
+  - *Depends on:* PR 2.1, PR 2.2
+  - *Scope:* Spec in `docs/specs/`; implement `src/icptools/app/helpers.py` (zero `streamlit` dependency, strict `mypy`: in-memory loaders, ICP-MS action cues, Plotly diagnostic figures, 3 built-in demo batches — Split-Dilution Environmental Water, Digested Soils with Moisture & MBLK, Mixed-Matrix with StandardMix & QA/QC) and `src/icptools/app/guidance.py` (tooltips, glossary, guardrails, pre-export ISO 17025 checklist).
+  - *Acceptance:* Unit tests cover all helpers, cues, demos, and export byte streams; `make check` passes.
+
+- [ ] **PR 3.2 — 6-Tab Streamlit Workbench & `AppTest` Smoke Suite** (`feat/streamlit-workbench`)
+  - *Depends on:* PR 3.1
+  - *Scope:* Add optional `[project.optional-dependencies].app` (`streamlit`, `plotly`, `jinja2`, `pillow`) and `icptools-app` CLI entry point; build `src/icptools/app/streamlit_app.py`, `cli.py`, and `.streamlit/config.toml` (Cobalt/Navy Light/Dark theme) with landing page, persistent context strip, and 6 lazy tabs (0. Method & Import, 1. Samples/Prep & Triage, 2. Calibration & ISTD, 3. QA/QC & Diagnostics, 4. Results/LoQ & Multi-Dilution, 5. Export & Recipe); add `tests/test_app_smoke.py`.
+  - *Acceptance:* `AppTest` smoke suite loads landing page, all 3 demos, all 6 tabs, and Excel/HTML/TOML/`process_run.py` downloads with zero exceptions; `make check` passes.
+
+---
+
+## Phase 4: Zero-Install WASM (`stlite`) Deployment
+
+- [ ] **PR 4.1 — `stlite` Browser Bundle & GitHub Pages CI** (`feat/wasm-stlite-deploy`)
+  - *Depends on:* PR 3.2
+  - *Scope:* Add `web/index.html` (`@stlite/browser@1.13.0`, Light/Dark boot banner), `scripts/build_wasm_site.py` (wheel build + `__BUILD_ID__` cache busting), and `.github/workflows/pages.yml`; audit PyArrow/JSON WASM serialization (native Python scalars in DataFrame metadata).
+  - *Acceptance:* `build_wasm_site.py` builds a valid `_site/` bundle and all core/app smoke tests pass; `make check` passes.

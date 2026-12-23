@@ -2,6 +2,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Dict, List, Optional
 
+
 class SampleType(Enum):
     STANDARD = "STD"
     BLANK = "BLK"  # Calibration Blank
@@ -11,9 +12,11 @@ class SampleType(Enum):
     DUPLICATE = "DUP"  # Analytical or field duplicate
     SPIKE = "SPIKE"  # Matrix spike (MS)
 
+
 class SampleMatrix(Enum):
     LIQUID = "Liquid"
     SOLID = "Solid"
+
 
 @dataclass
 class Analyte:
@@ -24,26 +27,27 @@ class Analyte:
     gas_mode: Optional[str] = None  # e.g., 'He', 'No Gas'
     raw_name: Optional[str] = None  # Original column name from instrument export
 
+
 @dataclass
 class Sample:
     sample_id: str
     sample_type: SampleType
-    
+
     # Raw intensities in counts per second (CPS) for each analyte
     # Key: Analyte name (str), Value: CPS (float)
     raw_intensities: Dict[str, float] = field(default_factory=dict)
     raw_rsds: Dict[str, float] = field(default_factory=dict)  # CPS Relative Standard Deviation (%)
-    
+
     # Sample preparation metadata
     matrix: SampleMatrix = SampleMatrix.LIQUID
     prep_group: Optional[str] = None  # e.g., "Digestion_Batch_A"
     requested_analytes: Optional[List[str]] = None  # e.g., ["Pb208", "Cd111"]
-    
+
     mass: float = 1.0  # Sample mass as weighed / wet mass (e.g., grams)
     percent_humidity: float = 0.0  # Moisture / humidity percentage (0.0 to 100.0)
     final_volume: float = 50.0  # Final volume after digestion in mL (default: 50.0 mL)
     dilution_factor: float = 1.0  # Additional dilution prior to analysis
-    
+
     def __post_init__(self):
         if self.mass <= 0:
             raise ValueError(f"Sample mass must be positive, got {self.mass}")
@@ -60,16 +64,18 @@ class Sample:
         if self.percent_humidity > 0:
             return self.mass * (1.0 - self.percent_humidity / 100.0)
         return self.mass
-    
+
     # Processed Results state
     is_corrected_intensities: Dict[str, float] = field(default_factory=dict)
-    instrument_concentrations: Dict[str, float] = field(default_factory=dict) # e.g., ug/L
-    blank_corrected_concentrations: Dict[str, float] = field(default_factory=dict) # e.g., ug/L after method blank subtraction
-    final_concentrations: Dict[str, float] = field(default_factory=dict) # e.g., mg/kg or ug/L
-    
+    instrument_concentrations: Dict[str, float] = field(default_factory=dict)  # e.g., ug/L
+    blank_corrected_concentrations: Dict[str, float] = field(
+        default_factory=dict
+    )  # e.g., ug/L after method blank subtraction
+    final_concentrations: Dict[str, float] = field(default_factory=dict)  # e.g., mg/kg or ug/L
+
     # Calibration true concentrations (used for standard samples)
     known_concentrations: Dict[str, float] = field(default_factory=dict)
-    
+
     # QA/QC metadata (ISO 17025)
     expected_concentrations: Dict[str, float] = field(default_factory=dict)  # Target conc for QC/CRM/CCV
     spike_concentrations: Dict[str, float] = field(default_factory=dict)  # Added spike concentration
@@ -82,6 +88,7 @@ class Sample:
     comment: Optional[str] = None
     level: Optional[float] = None
 
+
 @dataclass
 class StandardMix:
     """
@@ -89,16 +96,18 @@ class StandardMix:
     stock_concentrations maps element (or analyte name) to its stock concentration (e.g. mg/L).
     reference_element is an element used to scale the mix when nominal dilution levels are given.
     """
+
     name: str
     stock_concentrations: Dict[str, float]
     reference_element: Optional[str] = None
+
 
 @dataclass
 class Batch:
     name: str
     samples: List[Sample] = field(default_factory=list)
     analytes: Dict[str, Analyte] = field(default_factory=dict)
-    
+
     # Maps an analyte name to its assigned Internal Standard's name
     analyte_to_is: Dict[str, str] = field(default_factory=dict)
 
@@ -110,7 +119,7 @@ class Batch:
 
     def add_sample(self, sample: Sample):
         self.samples.append(sample)
-        
+
     def add_analyte(self, analyte: Analyte, internal_standard_name: Optional[str] = None):
         self.analytes[analyte.name] = analyte
         if internal_standard_name:
@@ -123,12 +132,7 @@ class Batch:
                 return s
         return None
 
-    def assign_calibration(
-        self,
-        analyte: str,
-        standards: Dict[str, float],
-        internal_standard: Optional[str] = None
-    ):
+    def assign_calibration(self, analyte: str, standards: Dict[str, float], internal_standard: Optional[str] = None):
         """
         Assigns known concentrations to specific standard samples for an analyte.
         Allows piecewise / ad-hoc calibration curves (e.g. Hg calibrated on separate vials).
@@ -152,12 +156,7 @@ class Batch:
 
         self.analyte_calibration_standards[analyte] = matched_ids
 
-    def apply_standard_mix(
-        self,
-        mix: StandardMix,
-        levels: Dict[str, float],
-        reference_element: Optional[str] = None
-    ):
+    def apply_standard_mix(self, mix: StandardMix, levels: Dict[str, float], reference_element: Optional[str] = None):
         """
         Applies a multi-element stock solution across standard levels (e.g. S0 through S9).
         `levels` maps standard identifier (sample_name, sample_id, or str(level)) to nominal concentration.
@@ -170,7 +169,7 @@ class Batch:
             # Look up reference element stock
             ref_stock = mix.stock_concentrations.get(
                 ref_elem,
-                mix.stock_concentrations.get(f"{ref_elem}52", 1.0) # fallback
+                mix.stock_concentrations.get(f"{ref_elem}52", 1.0),  # fallback
             )
 
         for ident, nominal_val in levels.items():

@@ -1,11 +1,12 @@
 import re
 import warnings
 from pathlib import Path
-from typing import Dict, List, Optional, Union
-import numpy as np
+from typing import Dict, Optional, Union
+
 import pandas as pd
 
-from ..models import Batch, Sample, Analyte, SampleType, SampleMatrix
+from ..models import Analyte, Batch, Sample, SampleType
+
 
 def _parse_analyte_header(col_str: str):
     """
@@ -13,15 +14,15 @@ def _parse_analyte_header(col_str: str):
     Returns (name, element, mass, is_istd, gas_mode) or None.
     """
     is_istd = "( ISTD )" in col_str or "(ISTD)" in col_str or "ISTD" in col_str
-    
+
     # Extract gas mode in brackets [ ... ]
     gas_match = re.search(r"\[\s*(.*?)\s*\]", col_str)
     gas_mode = gas_match.group(1).strip() if gas_match else None
-    
+
     # Clean out parenthetical (ISTD) and brackets
     cleaned = re.sub(r"\(.*?\)", "", col_str)
     cleaned = re.sub(r"\[.*?\]", "", cleaned).strip()
-    
+
     # Match mass (digits) and element symbol (letters)
     m = re.match(r"(\d+)\s*([A-Za-z]+)", cleaned)
     if m:
@@ -30,6 +31,7 @@ def _parse_analyte_header(col_str: str):
         name = f"{element}{mass}"
         return name, element, mass, is_istd, gas_mode
     return None
+
 
 def parse_agilent_counts(
     file_path: Union[str, Path],
@@ -40,7 +42,7 @@ def parse_agilent_counts(
 ) -> Batch:
     """
     Parses an Agilent MassHunter exported Excel counts file into a Batch.
-    
+
     Args:
         file_path: Path to the .xlsx file.
         sheet_name: Sheet containing the counts table (default: 'Sheet1').
@@ -51,7 +53,7 @@ def parse_agilent_counts(
         include_gas_mode: If True, forces gas mode suffix in analyte names (e.g. 'Fe56_He').
                           If False (default), gas mode suffix is added only when necessary
                           to disambiguate collisions (e.g. same isotope in 'He' and 'No Gas').
-                    
+
     Returns:
         A populated Batch instance.
     """
@@ -71,11 +73,20 @@ def parse_agilent_counts(
 
     # 1. Identify metadata columns
     meta_indices: Dict[str, int] = {}
-    for i, col in enumerate(df.columns):
+    for i, _col in enumerate(df.columns):
         lbl = str(row0.iloc[i]).strip() if pd.notna(row0.iloc[i]) else ""
         if lbl in (
-            "Rjct", "Data File", "Type", "Level", "Sample Name", "Comment", "Acq. Date-Time",
-            "Dilution", "Total Dil.", "Dil. Factor", "Dil"
+            "Rjct",
+            "Data File",
+            "Type",
+            "Level",
+            "Sample Name",
+            "Comment",
+            "Acq. Date-Time",
+            "Dilution",
+            "Total Dil.",
+            "Dil. Factor",
+            "Dil",
         ):
             meta_indices[lbl] = i
 
@@ -98,6 +109,7 @@ def parse_agilent_counts(
 
     # Disambiguate names when multi-gas collisions occur
     from collections import Counter
+
     name_counts = Counter(parsed[0] for parsed in raw_analyte_cols.values())
 
     analyte_cols: Dict[int, tuple] = {}
@@ -121,7 +133,7 @@ def parse_agilent_counts(
             mass=mass,
             is_internal_standard=is_istd,
             gas_mode=gas_mode,
-            raw_name=str(df.columns[col_idx])
+            raw_name=str(df.columns[col_idx]),
         )
         batch.add_analyte(analyte)
         if is_istd:
@@ -156,11 +168,27 @@ def parse_agilent_counts(
             if pd.notna(rjct_val) and bool(rjct_val) is True:
                 continue
 
-        data_file = str(row.iloc[meta_indices["Data File"]]).strip() if "Data File" in meta_indices and pd.notna(row.iloc[meta_indices["Data File"]]) else f"ROW_{row_idx}"
-        sample_name = str(row.iloc[meta_indices["Sample Name"]]).strip() if "Sample Name" in meta_indices and pd.notna(row.iloc[meta_indices["Sample Name"]]) else ""
-        type_str = str(row.iloc[meta_indices["Type"]]).strip() if "Type" in meta_indices and pd.notna(row.iloc[meta_indices["Type"]]) else "Sample"
-        comment = str(row.iloc[meta_indices["Comment"]]).strip() if "Comment" in meta_indices and pd.notna(row.iloc[meta_indices["Comment"]]) else None
-        
+        data_file = (
+            str(row.iloc[meta_indices["Data File"]]).strip()
+            if "Data File" in meta_indices and pd.notna(row.iloc[meta_indices["Data File"]])
+            else f"ROW_{row_idx}"
+        )
+        sample_name = (
+            str(row.iloc[meta_indices["Sample Name"]]).strip()
+            if "Sample Name" in meta_indices and pd.notna(row.iloc[meta_indices["Sample Name"]])
+            else ""
+        )
+        type_str = (
+            str(row.iloc[meta_indices["Type"]]).strip()
+            if "Type" in meta_indices and pd.notna(row.iloc[meta_indices["Type"]])
+            else "Sample"
+        )
+        comment = (
+            str(row.iloc[meta_indices["Comment"]]).strip()
+            if "Comment" in meta_indices and pd.notna(row.iloc[meta_indices["Comment"]])
+            else None
+        )
+
         level_val = None
         if "Level" in meta_indices and pd.notna(row.iloc[meta_indices["Level"]]):
             try:
@@ -217,11 +245,11 @@ def parse_agilent_counts(
             data_file=data_file,
             comment=comment,
             level=level_val,
-            dilution_factor=dil_factor
+            dilution_factor=dil_factor,
         )
 
         # Extract CPS counts and CPS RSDs
-        for col_idx, (name, element, mass, is_istd, gas_mode) in analyte_cols.items():
+        for col_idx, (name, _element, _mass, _is_istd, _gas_mode) in analyte_cols.items():
             val = row.iloc[col_idx]
             try:
                 cps = float(val) if pd.notna(val) else 0.0
@@ -241,14 +269,12 @@ def parse_agilent_counts(
 
     return batch
 
-def parse_agilent_calibration(
-    file_path: Union[str, Path],
-    sheet_name: Union[str, int] = "Sheet1"
-) -> Dict[str, dict]:
+
+def parse_agilent_calibration(file_path: Union[str, Path], sheet_name: Union[str, int] = "Sheet1") -> Dict[str, dict]:
     """
     Parses an Agilent MassHunter exported Calibration table Excel file (e.g. CAL.xlsx).
     Normalizes known concentration levels to ug/L regardless of original unit in Excel (ppm, ppb, etc.).
-    
+
     Returns a dict mapping element/analyte symbol to:
         {
             'istd': str or None,
@@ -273,7 +299,7 @@ def parse_agilent_calibration(
     istd_col = 1
     units_col = None
     level_cols: Dict[int, int] = {}
-    
+
     for i, val in enumerate(row0):
         val_str = str(val).strip()
         if val_str.lower() == "name":
@@ -304,8 +330,10 @@ def parse_agilent_calibration(
             elem_sym = elem_raw
 
         istd = str(df.iloc[r, istd_col]).strip() if pd.notna(df.iloc[r, istd_col]) else None
-        units_raw = str(df.iloc[r, units_col]).strip() if units_col is not None and pd.notna(df.iloc[r, units_col]) else "ug/L"
-        
+        units_raw = (
+            str(df.iloc[r, units_col]).strip() if units_col is not None and pd.notna(df.iloc[r, units_col]) else "ug/L"
+        )
+
         # Unit normalization factor to ug/L
         unit_clean = units_raw.lower().replace(" ", "")
         if unit_clean in ("ppm", "mg/l"):
@@ -327,31 +355,26 @@ def parse_agilent_calibration(
                     levels[lvl_num] = float(val) * unit_factor
             except (ValueError, TypeError):
                 pass
-                
-        cal_entry = {
-            "istd": istd,
-            "units": units_raw,
-            "levels": levels
-        }
+
+        cal_entry = {"istd": istd, "units": units_raw, "levels": levels}
         cal_data[elem_key] = cal_entry
         if elem_sym != elem_key:
             cal_data[elem_sym] = cal_entry
 
     return cal_data
 
+
 def apply_calibration_table(
-    batch: Batch,
-    calibration_data_or_file: Union[str, Path, Dict[str, dict]],
-    override_is: bool = True
+    batch: Batch, calibration_data_or_file: Union[str, Path, Dict[str, dict]], override_is: bool = True
 ) -> Batch:
     """
     Applies parsed calibration concentrations and internal standards to a Batch.
-    
+
     Args:
         batch: The Batch instance to calibrate.
         calibration_data_or_file: A path to a CAL.xlsx file or the dictionary from parse_agilent_calibration.
         override_is: If True, updates batch.analyte_to_is matching the ISTD in the cal table.
-        
+
     Returns:
         The updated Batch instance.
     """
@@ -379,7 +402,8 @@ def apply_calibration_table(
             if entry and entry["istd"]:
                 istd_elem = entry["istd"]
                 matching = [
-                    is_name for is_name, is_a in batch.analytes.items()
+                    is_name
+                    for is_name, is_a in batch.analytes.items()
                     if is_a.is_internal_standard and is_a.element == istd_elem
                 ]
                 if matching:

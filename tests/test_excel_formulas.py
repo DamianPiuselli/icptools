@@ -1,17 +1,19 @@
-import pytest
-import openpyxl
 from pathlib import Path
+
+import openpyxl
+import pytest
+
 from icptools import (
-    Batch,
-    Sample,
     Analyte,
-    SampleType,
-    SampleMatrix,
+    Batch,
     Processor,
+    Sample,
+    SampleMatrix,
+    SampleType,
     export_excel_formula_report,
     export_split_dilution_report,
-    generate_split_dilution_report,
 )
+
 
 def _build_calibration_standards(batch: Batch, analyte_names: list, conc_levels: list = None):
     """Helper to add standard samples S0, S1, S2, etc."""
@@ -52,7 +54,7 @@ def test_excel_formulas_liquid_direct(tmp_path):
         sample_name="WATER_01",
         matrix=SampleMatrix.LIQUID,
         dilution_factor=1.0,
-        raw_intensities={"Cr52": 1250.0, "Sc45": 50000.0}, # ratio = 0.025 -> ~24 ug/L
+        raw_intensities={"Cr52": 1250.0, "Sc45": 50000.0},  # ratio = 0.025 -> ~24 ug/L
     )
     batch.add_sample(u1)
 
@@ -226,12 +228,11 @@ def test_excel_formulas_solid_digestion_and_moisture(tmp_path):
     # Check formulas for sample 1 (Row 16):
     # Col 8: Ratio, Col 9: Instr Conc, Col 10: Sample LoQ, Col 11: Final Conc
     r1 = 16
-    assert ws.cell(row=r1, column=4).value == 1.0 # Dilution
-    assert ws.cell(row=r1, column=5).value == 0.5 # Mass
-    assert ws.cell(row=r1, column=6).value == 0.0 # Humidity
-    assert ws.cell(row=r1, column=7).value == 50.0 # Volume
+    assert ws.cell(row=r1, column=4).value == 1.0  # Dilution
+    assert ws.cell(row=r1, column=5).value == 0.5  # Mass
+    assert ws.cell(row=r1, column=6).value == 0.0  # Humidity
+    assert ws.cell(row=r1, column=7).value == 50.0  # Volume
 
-    loq_f1 = str(ws.cell(row=r1, column=10).value)
     final_f1 = str(ws.cell(row=r1, column=11).value)
     # Expected formula pattern: =((Conc)*(G16/1000)*D16)/(E16*(1-F16/100))
     assert "(G16/1000)" in final_f1
@@ -356,7 +357,7 @@ def test_excel_formulas_loq_evaluation_logic(tmp_path):
         batch=batch,
         output_path=out_xlsx,
         analytes=["As75"],
-        instrument_loqs={"As75": 1.0}, # LoQ = 1.0 ug/L
+        instrument_loqs={"As75": 1.0},  # LoQ = 1.0 ug/L
     )
 
     wb = openpyxl.load_workbook(out_xlsx, data_only=False)
@@ -369,7 +370,7 @@ def test_excel_formulas_loq_evaluation_logic(tmp_path):
     assert str(f_low).startswith("=IF(")
     assert str(f_high).startswith("=IF(")
     assert '< " & TEXT(' in str(f_low)
-    assert 'ROUND(' in str(f_high)
+    assert "ROUND(" in str(f_high)
 
 
 def test_excel_formulas_split_dilution_three_sheets(tmp_path):
@@ -442,7 +443,7 @@ def test_excel_formulas_split_dilution_three_sheets(tmp_path):
     link_low = str(ws_unif.cell(row=5, column=3).value)
 
     assert link_high.startswith("='Analitos Altos'!")
-    assert "/ 1000" not in link_high # Critical check: no division on string!
+    assert "/ 1000" not in link_high  # Critical check: no division on string!
     assert link_low.startswith("='Analitos Bajos'!")
 
 
@@ -570,8 +571,8 @@ def test_excel_formulas_piecewise_calibration(tmp_path):
 
 def _evaluate_with_libreoffice(xlsx_path: Path) -> openpyxl.Workbook:
     """Evaluates formulas in an Excel file using headless LibreOffice."""
-    import subprocess
     import shutil
+    import subprocess
 
     if not shutil.which("libreoffice"):
         pytest.skip("libreoffice not available for headless formula evaluation")
@@ -806,5 +807,3 @@ def test_excel_formulas_numerical_ground_truth_parity(tmp_path):
     # Row 17: Solid sample -> Col 11
     eval_sol = float(ws_eval.cell(row=17, column=11).value)
     assert eval_sol == pytest.approx(s_sol.final_concentrations["Cu63"], rel=1e-4)
-
-

@@ -1,15 +1,13 @@
-import pytest
 import openpyxl
-from pathlib import Path
+
 from icptools import (
-    Batch,
-    Sample,
     Analyte,
-    SampleType,
-    SampleMatrix,
+    Batch,
     Processor,
-    select_optimal_dilution,
+    Sample,
+    SampleType,
     export_multidilution_report,
+    select_optimal_dilution,
 )
 
 
@@ -52,8 +50,18 @@ def test_export_multidilution_report(tmp_path):
     batch.analyte_to_is["Pb208"] = "Sc45"
 
     # Calibration standards
-    s0 = Sample("S0", SampleType.BLANK, raw_intensities={"Na23": 100.0, "Pb208": 50.0, "Sc45": 50000.0}, known_concentrations={"Na23": 0.0, "Pb208": 0.0})
-    s1 = Sample("S1", SampleType.STANDARD, raw_intensities={"Na23": 5000.0, "Pb208": 5000.0, "Sc45": 50000.0}, known_concentrations={"Na23": 100.0, "Pb208": 100.0})
+    s0 = Sample(
+        "S0",
+        SampleType.BLANK,
+        raw_intensities={"Na23": 100.0, "Pb208": 50.0, "Sc45": 50000.0},
+        known_concentrations={"Na23": 0.0, "Pb208": 0.0},
+    )
+    s1 = Sample(
+        "S1",
+        SampleType.STANDARD,
+        raw_intensities={"Na23": 5000.0, "Pb208": 5000.0, "Sc45": 50000.0},
+        known_concentrations={"Na23": 100.0, "Pb208": 100.0},
+    )
     batch.add_sample(s0)
     batch.add_sample(s1)
 

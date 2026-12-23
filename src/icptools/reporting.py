@@ -1,8 +1,11 @@
 from pathlib import Path
-from typing import Dict, Any, List, Optional, Union
+from typing import Any, Dict, List, Optional, Union
+
 import pandas as pd
-from .models import Batch, SampleMatrix, SampleType
+
+from .models import Batch, Sample, SampleMatrix, SampleType
 from .pipeline import Processor
+
 
 def generate_reports(batch: Batch, include_raw: bool = False) -> Dict[str, pd.DataFrame]:
     """
@@ -10,7 +13,7 @@ def generate_reports(batch: Batch, include_raw: bool = False) -> Dict[str, pd.Da
     Returns a dictionary mapping a report name (e.g., 'Liquid_None', 'Solid_Digestion_A') to its DataFrame.
     """
     reports = {}
-    
+
     # Group samples by (Matrix, Prep Group)
     groups: Dict[tuple, list] = {}
     for sample in batch.samples:
@@ -18,56 +21,57 @@ def generate_reports(batch: Batch, include_raw: bool = False) -> Dict[str, pd.Da
         if key not in groups:
             groups[key] = []
         groups[key].append(sample)
-        
+
     for (matrix, prep_group), samples in groups.items():
         data = []
         # Determine the appropriate unit string based on matrix
         final_unit = "ug/L" if matrix == SampleMatrix.LIQUID else "mg/kg"
-        
+
         for sample in samples:
             row: Dict[str, Any] = {
                 "Sample ID": sample.sample_id,
                 "Type": sample.sample_type.value,
-                "Prep Group": sample.prep_group if sample.prep_group else "N/A"
+                "Prep Group": sample.prep_group if sample.prep_group else "N/A",
             }
-            
+
             if matrix == SampleMatrix.SOLID:
                 row["Mass (g)"] = sample.mass
                 row["% Humidity"] = sample.percent_humidity
                 row["Dry Mass (g)"] = sample.dry_mass
                 row["Final Volume (mL)"] = sample.final_volume
-            
+
             row["Dilution Factor"] = sample.dilution_factor
-            
+
             # Use requested_analytes if available, otherwise all non-ISTD analytes
             if sample.requested_analytes:
                 analytes_to_report = sample.requested_analytes
             else:
-                analytes_to_report = [
-                    name for name, a in batch.analytes.items() if not a.is_internal_standard
-                ]
-            
+                analytes_to_report = [name for name, a in batch.analytes.items() if not a.is_internal_standard]
+
             for analyte_name in analytes_to_report:
                 if include_raw:
                     row[f"{analyte_name} [Raw CPS]"] = sample.raw_intensities.get(analyte_name, None)
                     row[f"{analyte_name} [IS Ratio]"] = sample.is_corrected_intensities.get(analyte_name, None)
-                    
+
                 row[f"{analyte_name} [Instr Conc (ug/L)]"] = sample.instrument_concentrations.get(analyte_name, None)
                 if sample.blank_corrected_concentrations:
-                    row[f"{analyte_name} [Blank-Corr (ug/L)]"] = sample.blank_corrected_concentrations.get(analyte_name, None)
-                
+                    row[f"{analyte_name} [Blank-Corr (ug/L)]"] = sample.blank_corrected_concentrations.get(
+                        analyte_name, None
+                    )
+
                 # Check if we successfully calculated a final concentration for this analyte
                 if analyte_name in sample.final_concentrations:
                     row[f"{analyte_name} [Final Conc ({final_unit})]"] = sample.final_concentrations[analyte_name]
                 else:
                     row[f"{analyte_name} [Final Conc ({final_unit})]"] = None
-                
+
             data.append(row)
-            
+
         group_name = f"{matrix.value}_{prep_group if prep_group else 'Direct'}"
         reports[group_name] = pd.DataFrame(data)
-        
+
     return reports
+
 
 def get_results_dataframe(batch: Batch, include_raw: bool = False) -> pd.DataFrame:
     """
@@ -75,7 +79,7 @@ def get_results_dataframe(batch: Batch, include_raw: bool = False) -> pd.DataFra
     Will lack specific unit annotations in the headers because matrix can vary.
     """
     data = []
-    
+
     for sample in batch.samples:
         row: Dict[str, Any] = {
             "Sample ID": sample.sample_id,
@@ -86,24 +90,25 @@ def get_results_dataframe(batch: Batch, include_raw: bool = False) -> pd.DataFra
             "% Humidity": sample.percent_humidity,
             "Dry Mass (g)": sample.dry_mass,
             "Final Volume (mL)": sample.final_volume,
-            "Dilution Factor": sample.dilution_factor
+            "Dilution Factor": sample.dilution_factor,
         }
-        
+
         for analyte_name, analyte in batch.analytes.items():
             if analyte.is_internal_standard and not include_raw:
                 continue
             if include_raw:
                 row[f"{analyte_name} [Raw CPS]"] = sample.raw_intensities.get(analyte_name, None)
                 row[f"{analyte_name} [IS Ratio]"] = sample.is_corrected_intensities.get(analyte_name, None)
-                
+
             row[f"{analyte_name} [Instr Conc]"] = sample.instrument_concentrations.get(analyte_name, None)
             if sample.blank_corrected_concentrations:
                 row[f"{analyte_name} [Blank-Corr]"] = sample.blank_corrected_concentrations.get(analyte_name, None)
             row[f"{analyte_name} [Final Conc]"] = sample.final_concentrations.get(analyte_name, None)
-            
+
         data.append(row)
-        
+
     return pd.DataFrame(data)
+
 
 def get_calibration_summary(processor: Processor) -> pd.DataFrame:
     """
@@ -111,22 +116,26 @@ def get_calibration_summary(processor: Processor) -> pd.DataFrame:
     """
     data = []
     for analyte_name, model in processor.calibration_models.items():
-        data.append({
-            "Analyte": analyte_name,
-            "Weighting": model.weighting,
-            "Slope": model.slope,
-            "Intercept": model.intercept,
-            "R-squared": model.r_squared,
-            "Fit Successful": model.fit_successful
-        })
-        
+        data.append(
+            {
+                "Analyte": analyte_name,
+                "Weighting": model.weighting,
+                "Slope": model.slope,
+                "Intercept": model.intercept,
+                "R-squared": model.r_squared,
+                "Fit Successful": model.fit_successful,
+            }
+        )
+
     return pd.DataFrame(data)
+
 
 def _get_loq_format_and_decimals(loq_val: Optional[float]) -> tuple:
     """Returns number format string (e.g. '0.00' or '0.000') and integer decimals based on LoQ."""
     if loq_val is None or loq_val <= 0:
         return "0.00", 2
     import math
+
     try:
         mag = -int(math.floor(math.log10(loq_val)))
         decimals = max(2, mag)
@@ -158,7 +167,7 @@ def export_excel_formula_report(
     blank subtraction, prep math, and dynamic Sample LoQ evaluation).
     """
     import openpyxl
-    from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
+    from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
     from openpyxl.utils import get_column_letter
 
     out_file = Path(output_path) if output_path else None
@@ -186,9 +195,7 @@ def export_excel_formula_report(
         if req_set:
             target_analytes = req_set
         else:
-            target_analytes = [
-                name for name, a in batch.analytes.items() if not a.is_internal_standard
-            ]
+            target_analytes = [name for name, a in batch.analytes.items() if not a.is_internal_standard]
 
     # 2. Determine calibration standards
     # Collect all standards relevant to target analytes
@@ -209,8 +216,13 @@ def export_excel_formula_report(
             cal_sample_ids.add(s.sample_id)
 
     # 3. Determine analytical unknown / client samples
+    target_samples: List[Sample]
     if samples:
-        target_samples = [batch.get_sample(sid) for sid in samples if batch.get_sample(sid) is not None]
+        target_samples = []
+        for sid in samples:
+            found_sample = batch.get_sample(sid)
+            if found_sample is not None:
+                target_samples.append(found_sample)
     else:
         target_samples = [s for s in batch.samples if s.sample_id not in cal_sample_ids]
 
@@ -491,7 +503,7 @@ def export_excel_formula_report(
     # Second pass: write sample rows and formulas
     for s_idx, s in enumerate(target_samples):
         r = sample_start_row + s_idx
-        is_blank_sample = (s.sample_type == SampleType.METHOD_BLANK)
+        is_blank_sample = s.sample_type == SampleType.METHOD_BLANK
 
         # Metadata
         ws.cell(row=r, column=1, value=s.sample_id).alignment = align_left
@@ -542,10 +554,16 @@ def export_excel_formula_report(
                 bcorr_col_let = get_column_letter(cols["blank_corr"])
                 if blank_row_list and not is_blank_sample:
                     if len(blank_row_list) == 1:
-                        ws.cell(row=r, column=cols["blank_corr"], value=f"={instr_col_let}{r}-${instr_col_let}${blank_row_list[0]}")
+                        ws.cell(
+                            row=r,
+                            column=cols["blank_corr"],
+                            value=f"={instr_col_let}{r}-${instr_col_let}${blank_row_list[0]}",
+                        )
                     else:
                         mblk_cell_refs = ",".join(f"${instr_col_let}${br}" for br in blank_row_list)
-                        ws.cell(row=r, column=cols["blank_corr"], value=f"={instr_col_let}{r}-AVERAGE({mblk_cell_refs})")
+                        ws.cell(
+                            row=r, column=cols["blank_corr"], value=f"={instr_col_let}{r}-AVERAGE({mblk_cell_refs})"
+                        )
                 else:
                     ws.cell(row=r, column=cols["blank_corr"], value=f"={instr_col_let}{r}")
                 c_bcorr = ws.cell(row=r, column=cols["blank_corr"])
@@ -560,7 +578,7 @@ def export_excel_formula_report(
                 ws.cell(
                     row=r,
                     column=cols["sample_loq"],
-                    value=f"=({inst_loq_ref}*({vol_col_letter}{r}/1000)*{dil_col_letter}{r})/({mass_col_letter}{r}*(1-{hum_col_letter}{r}/100))"
+                    value=f"=({inst_loq_ref}*({vol_col_letter}{r}/1000)*{dil_col_letter}{r})/({mass_col_letter}{r}*(1-{hum_col_letter}{r}/100))",
                 )
             else:
                 # Liquid Method LoQ
@@ -578,7 +596,7 @@ def export_excel_formula_report(
                 ws.cell(
                     row=r,
                     column=cols["final_conc"],
-                    value=f"=(({active_conc_let}{r})*({vol_col_letter}{r}/1000)*{dil_col_letter}{r})/({mass_col_letter}{r}*(1-{hum_col_letter}{r}/100))"
+                    value=f"=(({active_conc_let}{r})*({vol_col_letter}{r}/1000)*{dil_col_letter}{r})/({mass_col_letter}{r}*(1-{hum_col_letter}{r}/100))",
                 )
             else:
                 # Liquid Final Conc
@@ -623,7 +641,8 @@ def export_excel_formula_report(
 
     # Filter for client samples only (exclude laboratory method blanks and QCs)
     client_samples = [
-        (s_idx, s) for s_idx, s in enumerate(target_samples)
+        (s_idx, s)
+        for s_idx, s in enumerate(target_samples)
         if s.sample_type not in (SampleType.METHOD_BLANK, SampleType.QC, SampleType.DUPLICATE, SampleType.SPIKE)
     ]
 
@@ -657,7 +676,7 @@ def export_excel_formula_report(
             c_val = ws.cell(
                 row=r_client,
                 column=2 + a_idx,
-                value=f'=IF({final_col_let}{r_proc}<{loq_col_let}{r_proc}, "< " & TEXT({loq_col_let}{r_proc}, "{fmt_str}"), ROUND({final_col_let}{r_proc}, {a_dec}))'
+                value=f'=IF({final_col_let}{r_proc}<{loq_col_let}{r_proc}, "< " & TEXT({loq_col_let}{r_proc}, "{fmt_str}"), ROUND({final_col_let}{r_proc}, {a_dec}))',
             )
             c_val.font = font_rep
             c_val.alignment = align_right
@@ -674,6 +693,7 @@ def export_excel_formula_report(
     )
     if include_qc_sheet or has_qc_samples:
         from .qc import QCEvaluator
+
         evaluator = QCEvaluator(batch)
         qc_results = evaluator.evaluate_all()
 
@@ -681,11 +701,22 @@ def export_excel_formula_report(
         ws_qc.views.sheetView[0].showGridLines = True
 
         ws_qc.cell(row=1, column=1, value="CONTROL DE CALIDAD ANALÍTICO (ISO 17025 / QA-QC)").font = font_title
-        ws_qc.cell(row=2, column=1, value=f"Batch: {batch.name} | Evaluación de % ISTD, CCV/CRM, Duplicados y Spikes").font = font_sub
+        ws_qc.cell(
+            row=2, column=1, value=f"Batch: {batch.name} | Evaluación de % ISTD, CCV/CRM, Duplicados y Spikes"
+        ).font = font_sub
 
         qc_headers = [
-            "Sample ID", "Sample Name", "QC Type", "Parameter", "Found",
-            "Target", "% Rec / RPD", "Lower Limit", "Upper Limit", "Status", "Details"
+            "Sample ID",
+            "Sample Name",
+            "QC Type",
+            "Parameter",
+            "Found",
+            "Target",
+            "% Rec / RPD",
+            "Lower Limit",
+            "Upper Limit",
+            "Status",
+            "Details",
         ]
         qc_head_row = 4
         for col_idx, h in enumerate(qc_headers, 1):
@@ -782,6 +813,7 @@ def export_excel_formula_report(
         return out_file
     return wb
 
+
 def generate_split_dilution_report(
     batch: Batch,
     high_analytes: List[str],
@@ -802,13 +834,15 @@ def generate_split_dilution_report(
 
     # 1. Filter samples
     high_samples = [
-        s for s in batch.samples
+        s
+        for s in batch.samples
         if s.sample_type == SampleType.UNKNOWN
         and s.dilution_factor > 1.0
         and (not exclude_washes or "lavado" not in (s.sample_name or "").lower())
     ]
     low_samples = [
-        s for s in batch.samples
+        s
+        for s in batch.samples
         if s.sample_type == SampleType.UNKNOWN
         and s.dilution_factor <= 1.0
         and (not exclude_washes or "lavado" not in (s.sample_name or "").lower())
@@ -880,6 +914,7 @@ def generate_split_dilution_report(
         "Reporte Unificado": df_unified,
     }
 
+
 def export_split_dilution_report(
     batch: Batch,
     output_path: Union[str, Path],
@@ -901,8 +936,7 @@ def export_split_dilution_report(
     - Sheet 2: 'Analitos Bajos' (Native Agilent report for undiluted samples and low analytes)
     - Sheet 3: 'Reporte Unificado' (Consolidated client table linking directly to the client reports of sheets 1 and 2)
     """
-    import openpyxl
-    from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
+    from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
     from openpyxl.utils import get_column_letter
 
     out_file = Path(output_path)
@@ -911,14 +945,16 @@ def export_split_dilution_report(
     # Filter samples if not provided
     if high_samples is None:
         high_samples = [
-            s.sample_id for s in batch.samples
+            s.sample_id
+            for s in batch.samples
             if s.sample_type == SampleType.UNKNOWN
             and s.dilution_factor > 1.0
             and (not exclude_washes or "lavado" not in (s.sample_name or "").lower())
         ]
     if low_samples is None:
         low_samples = [
-            s.sample_id for s in batch.samples
+            s.sample_id
+            for s in batch.samples
             if s.sample_type == SampleType.UNKNOWN
             and s.dilution_factor <= 1.0
             and (not exclude_washes or "lavado" not in (s.sample_name or "").lower())
@@ -976,10 +1012,13 @@ def export_split_dilution_report(
     align_left = Alignment(horizontal="left", vertical="center")
     align_right = Alignment(horizontal="right", vertical="center")
 
-    ws_unif.cell(row=1, column=1, value=f"{report_title or batch.name} - Reporte Unificado Consolidado").font = font_title
     ws_unif.cell(
-        row=2, column=1,
-        value=f"Batch: {batch.name} | Pestaña 3: Fusión de Analitos Altos (Dilución 1:100) y Analitos Bajos (Sin Diluir)"
+        row=1, column=1, value=f"{report_title or batch.name} - Reporte Unificado Consolidado"
+    ).font = font_title
+    ws_unif.cell(
+        row=2,
+        column=1,
+        value=f"Batch: {batch.name} | Pestaña 3: Fusión de Analitos Altos (Dilución 1:100) y Analitos Bajos (Sin Diluir)",
     ).font = font_sub
 
     headers_unif = ["Sample ID"]
@@ -1003,8 +1042,7 @@ def export_split_dilution_report(
 
     all_names = list(
         dict.fromkeys(
-            [name for name, _ in meta_high["client_samples"]]
-            + [name for name, _ in meta_low["client_samples"]]
+            [name for name, _ in meta_high["client_samples"]] + [name for name, _ in meta_low["client_samples"]]
         )
     )
 
@@ -1020,7 +1058,7 @@ def export_split_dilution_report(
         # High analytes link to Section 3 of 'Analitos Altos' (already in high_units)
         col_cursor = 2
         r_high = high_row_map.get(name)
-        for a_idx, a in enumerate(high_analytes):
+        for a_idx, _a in enumerate(high_analytes):
             target_col_let = get_column_letter(2 + a_idx)
             if r_high is not None:
                 formula = f"='Analitos Altos'!{target_col_let}{r_high}"

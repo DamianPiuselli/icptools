@@ -2,14 +2,16 @@
 Generalized multi-dilution and auto-ranging reporting engine for icptools.
 Supports N-dilution levels and automatic selection of the best dilution factor per analyte.
 """
+
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple, Union, Any
+from typing import Dict, List, Optional, Union
+
 import openpyxl
-from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
+from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 
-from .models import Batch, Sample, SampleType, SampleMatrix
-from .reporting import export_excel_formula_report, _get_loq_format_and_decimals
+from .models import Batch, Sample, SampleType
+from .reporting import _get_loq_format_and_decimals, export_excel_formula_report
 
 
 def select_optimal_dilution(
@@ -86,7 +88,9 @@ def export_multidilution_report(
     unit_map = units or {}
 
     # Identify all distinct dilution factors among unknown samples
-    unknown_samples = [s for s in batch.samples if s.sample_type in (SampleType.UNKNOWN, SampleType.QC, SampleType.METHOD_BLANK)]
+    unknown_samples = [
+        s for s in batch.samples if s.sample_type in (SampleType.UNKNOWN, SampleType.QC, SampleType.METHOD_BLANK)
+    ]
     distinct_dfs = sorted(list(set(s.dilution_factor for s in unknown_samples if s.sample_type == SampleType.UNKNOWN)))
     if not distinct_dfs:
         distinct_dfs = [1.0]
@@ -105,8 +109,13 @@ def export_multidilution_report(
 
     for df_factor in distinct_dfs:
         tab_name = f"DF_{int(df_factor)}x" if df_factor.is_integer() else f"DF_{df_factor}x"
-        samples_at_df = [s.sample_id for s in batch.samples if s.dilution_factor == df_factor or s.sample_type in (SampleType.BLANK, SampleType.STANDARD, SampleType.METHOD_BLANK)]
-        
+        samples_at_df = [
+            s.sample_id
+            for s in batch.samples
+            if s.dilution_factor == df_factor
+            or s.sample_type in (SampleType.BLANK, SampleType.STANDARD, SampleType.METHOD_BLANK)
+        ]
+
         # Determine default unit for this dilution level
         default_unit = unit_map.get(str(df_factor), "mg/L" if df_factor > 10.0 else "ug/L")
 
@@ -140,8 +149,14 @@ def export_multidilution_report(
         left=thin_border, right=thin_border, top=thin_border, bottom=Side(border_style="medium", color="243F60")
     )
 
-    ws_unif.cell(row=1, column=1, value=f"{report_title or batch.name} - Reporte Unificado Consolidado").font = font_title
-    ws_unif.cell(row=2, column=1, value=f"Batch: {batch.name} | Consolidación dinámica de {len(distinct_dfs)} niveles de dilución").font = font_sub
+    ws_unif.cell(
+        row=1, column=1, value=f"{report_title or batch.name} - Reporte Unificado Consolidado"
+    ).font = font_title
+    ws_unif.cell(
+        row=2,
+        column=1,
+        value=f"Batch: {batch.name} | Consolidación dinámica de {len(distinct_dfs)} niveles de dilución",
+    ).font = font_sub
 
     # Determine unique client sample names
     client_names = []
@@ -162,7 +177,9 @@ def export_multidilution_report(
     for a in quant_analytes:
         elem = batch.analytes[a].element
         # Unit
-        a_unit = "mg/L" if any(a in group for group in (dilution_groups or {}).values() if "mg" in str(group)) else "ug/L"
+        a_unit = (
+            "mg/L" if any(a in group for group in (dilution_groups or {}).values() if "mg" in str(group)) else "ug/L"
+        )
         headers_unif.append(f"{elem} ({a_unit})")
 
     head_row_num = 4
@@ -186,10 +203,7 @@ def export_multidilution_report(
         for a_idx, a in enumerate(quant_analytes):
             # Select best sample dilution
             best_sample = select_optimal_dilution(
-                samples_group,
-                analyte=a,
-                max_standard_conc=max_standards.get(a),
-                loq=loq_dict.get(a, 0.1)
+                samples_group, analyte=a, max_standard_conc=max_standards.get(a), loq=loq_dict.get(a, 0.1)
             )
 
             df_factor = best_sample.dilution_factor
@@ -220,8 +234,9 @@ def export_multidilution_report(
 
     if include_qc_sheet:
         from .qc import QCEvaluator
+
         evaluator = QCEvaluator(batch)
-        qc_results = evaluator.evaluate_all()
+        evaluator.evaluate_all()
         ws_qc = wb.create_sheet(title="Control de Calidad (QA-QC)")
         ws_qc.views.sheetView[0].showGridLines = True
         ws_qc.cell(row=1, column=1, value="CONTROL DE CALIDAD ANALÍTICO (ISO 17025 / QA-QC)").font = font_title

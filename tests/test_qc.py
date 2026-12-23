@@ -1,16 +1,15 @@
-import pytest
 import openpyxl
-from pathlib import Path
+import pytest
+
 from icptools import (
-    Batch,
-    Sample,
     Analyte,
-    SampleType,
-    SampleMatrix,
+    Batch,
     Processor,
     QCEvaluator,
-    get_qc_summary,
+    Sample,
+    SampleType,
     export_excel_formula_report,
+    get_qc_summary,
 )
 
 
@@ -53,8 +52,15 @@ def test_ccv_and_crm_evaluation():
     batch.analyte_to_is["Pb208"] = "Rh103"
 
     # Standards S0 (0) and S1 (10 ug/L)
-    s0 = Sample("S0", SampleType.BLANK, raw_intensities={"Pb208": 50.0, "Rh103": 50000.0}, known_concentrations={"Pb208": 0.0})
-    s1 = Sample("S1", SampleType.STANDARD, raw_intensities={"Pb208": 5050.0, "Rh103": 50000.0}, known_concentrations={"Pb208": 10.0})
+    s0 = Sample(
+        "S0", SampleType.BLANK, raw_intensities={"Pb208": 50.0, "Rh103": 50000.0}, known_concentrations={"Pb208": 0.0}
+    )
+    s1 = Sample(
+        "S1",
+        SampleType.STANDARD,
+        raw_intensities={"Pb208": 5050.0, "Rh103": 50000.0},
+        known_concentrations={"Pb208": 10.0},
+    )
     batch.add_sample(s0)
     batch.add_sample(s1)
 
@@ -98,8 +104,15 @@ def test_duplicates_rpd_evaluation():
     batch.add_analyte(Analyte("Sc45", "Sc", 45, is_internal_standard=True))
     batch.analyte_to_is["Cu63"] = "Sc45"
 
-    s0 = Sample("S0", SampleType.BLANK, raw_intensities={"Cu63": 50.0, "Sc45": 50000.0}, known_concentrations={"Cu63": 0.0})
-    s1 = Sample("S1", SampleType.STANDARD, raw_intensities={"Cu63": 5050.0, "Sc45": 50000.0}, known_concentrations={"Cu63": 10.0})
+    s0 = Sample(
+        "S0", SampleType.BLANK, raw_intensities={"Cu63": 50.0, "Sc45": 50000.0}, known_concentrations={"Cu63": 0.0}
+    )
+    s1 = Sample(
+        "S1",
+        SampleType.STANDARD,
+        raw_intensities={"Cu63": 5050.0, "Sc45": 50000.0},
+        known_concentrations={"Cu63": 10.0},
+    )
     batch.add_sample(s0)
     batch.add_sample(s1)
 
@@ -132,8 +145,15 @@ def test_matrix_spike_evaluation():
     batch.add_analyte(Analyte("Sc45", "Sc", 45, is_internal_standard=True))
     batch.analyte_to_is["As75"] = "Sc45"
 
-    s0 = Sample("S0", SampleType.BLANK, raw_intensities={"As75": 50.0, "Sc45": 50000.0}, known_concentrations={"As75": 0.0})
-    s1 = Sample("S1", SampleType.STANDARD, raw_intensities={"As75": 5050.0, "Sc45": 50000.0}, known_concentrations={"As75": 10.0})
+    s0 = Sample(
+        "S0", SampleType.BLANK, raw_intensities={"As75": 50.0, "Sc45": 50000.0}, known_concentrations={"As75": 0.0}
+    )
+    s1 = Sample(
+        "S1",
+        SampleType.STANDARD,
+        raw_intensities={"As75": 5050.0, "Sc45": 50000.0},
+        known_concentrations={"As75": 10.0},
+    )
     batch.add_sample(s0)
     batch.add_sample(s1)
 
@@ -171,9 +191,18 @@ def test_export_excel_with_qc_sheet(tmp_path):
     batch.add_analyte(Analyte("Sc45", "Sc", 45, is_internal_standard=True))
     batch.analyte_to_is["Cr52"] = "Sc45"
 
-    s0 = Sample("S0", SampleType.BLANK, raw_intensities={"Cr52": 50.0, "Sc45": 50000.0}, known_concentrations={"Cr52": 0.0})
-    s1 = Sample("S1", SampleType.STANDARD, raw_intensities={"Cr52": 5050.0, "Sc45": 50000.0}, known_concentrations={"Cr52": 10.0})
-    ccv = Sample("CCV", SampleType.QC, raw_intensities={"Cr52": 5100.0, "Sc45": 50000.0}, expected_concentrations={"Cr52": 10.0})
+    s0 = Sample(
+        "S0", SampleType.BLANK, raw_intensities={"Cr52": 50.0, "Sc45": 50000.0}, known_concentrations={"Cr52": 0.0}
+    )
+    s1 = Sample(
+        "S1",
+        SampleType.STANDARD,
+        raw_intensities={"Cr52": 5050.0, "Sc45": 50000.0},
+        known_concentrations={"Cr52": 10.0},
+    )
+    ccv = Sample(
+        "CCV", SampleType.QC, raw_intensities={"Cr52": 5100.0, "Sc45": 50000.0}, expected_concentrations={"Cr52": 10.0}
+    )
     u = Sample("UNK", SampleType.UNKNOWN, raw_intensities={"Cr52": 2500.0, "Sc45": 50000.0})
 
     batch.add_sample(s0)

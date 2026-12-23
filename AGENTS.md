@@ -11,7 +11,7 @@ Esta guía define las mejores prácticas, la arquitectura del dominio y los fluj
    * Los cálculos nunca modifican estructuras crudas `dict` o `DataFrame` a mano; se utiliza `Processor(batch)`.
 2. **El Excel con Fórmulas es el Entregable Analítico Primario**:
    * Los clientes y laboratorios bajo norma ISO 17025 auditan las celdas de Excel buscando fórmulas nativas (`SLOPE`, `INTERCEPT`, `RSQ`, cocientes de estándar interno, dilución y evaluación condicional contra el LoQ).
-   * La biblioteca implementa el motor [`export_excel_formula_report`](file:///home/damm/Projects/icptools/src/icptools/reporting.py) para este fin.
+   * La biblioteca implementa el motor [`export_excel_formula_report`](src/icptools/reporting.py) para este fin.
 3. **Manejo Estricto de Unidades**:
    * Concentración Instrumental en vial: **$\mu\text{g/L}$**.
    * Muestra Líquida: **$\mu\text{g/L}$** o **$\text{mg/L}$** ($\text{Conc. Final} = \text{Conc. Inst.} \times \text{Factor Dilución}$).
@@ -153,9 +153,9 @@ for level, cps in [(0.0, 50.0), (10.0, 5000.0), (100.0, 50000.0)]:
 
 # 2. Blanco de Método (digestado junto con el lote "LOTE_SUELOS_01")
 mblk = Sample("MBLK_01", SampleType.METHOD_BLANK, prep_group="LOTE_SUELOS_01", matrix=SampleMatrix.SOLID)
-mblk.mass = 0.5000       # 0.5 g
-mblk.final_volume = 50.0 # 50 mL
-mblk.raw_intensities = {"Pb208": 500.0, "Rh103": 50000.0} # Contaminación ~ 1 ug/L
+mblk.mass = 0.5000  # 0.5 g
+mblk.final_volume = 50.0  # 50 mL
+mblk.raw_intensities = {"Pb208": 500.0, "Rh103": 50000.0}  # Contaminación ~ 1 ug/L
 batch.add_sample(mblk)
 
 # 3. Muestra de Suelo con 20% de humedad (Masa húmeda 0.50 g -> Masa seca 0.40 g)
@@ -200,7 +200,7 @@ from icptools.reporting import export_excel_formula_report
 data_dir = Path(__file__).resolve().parent
 # Muestra líquida (no tiene masa ni volumen de digestión; usa Conc * Dilution)
 effluent = Sample("EFLUENTE_01", SampleType.UNKNOWN, matrix=SampleMatrix.LIQUID)
-effluent.dilution_factor = 5.0 # Diluido 1:5
+effluent.dilution_factor = 5.0  # Diluido 1:5
 effluent.raw_intensities = {"Cu63": 12000.0, "Sc45": 50000.0}
 batch.add_sample(effluent)
 
@@ -275,6 +275,7 @@ Antes de considerar una tarea analítica como completada:
 1. **Verificar $R^2$ de Calibración**:
    ```python
    from icptools import get_calibration_summary
+
    cal_sum = get_calibration_summary(proc)
    for _, row in cal_sum.iterrows():
        assert row["Fit Successful"] is True
@@ -283,6 +284,7 @@ Antes de considerar una tarea analítica como completada:
 2. **Verificar Ausencia de Errores en Fórmulas de Excel**:
    ```python
    import openpyxl
+
    wb = openpyxl.load_workbook(archivo_salida, data_only=False)
    for ws in wb.worksheets:
        for row in ws.iter_rows(values_only=True):
@@ -297,9 +299,24 @@ Antes de considerar una tarea analítica como completada:
 
 ## 6. Caso de Referencia Canónico (`examples/environmental_water_study/`)
 
-Para un ejemplo completo, funcional y auditable con archivos de Agilent MassHunter reales (anonimizados), consulta el directorio [`examples/environmental_water_study/`](file:///home/damm/Projects/icptools/examples/environmental_water_study/):
+Para un ejemplo completo, funcional y auditable con archivos de Agilent MassHunter reales (anonimizados), consulta el directorio [`examples/environmental_water_study/`](examples/environmental_water_study/):
 * `CAL.xlsx`: Tabla de calibración con 6 niveles y 4 estándares internos ($\text{Sc}^{45}, \text{Ge}^{72}, \text{In}^{115}, \text{Bi}^{209}$).
 * `FQ_COUNTS.xlsx`: Cuentas instrumentales crudas con réplicas y dilución 1:100.
 * `process_run.py`: Script de procesamiento ejecutable co-localizado con los datos.
 * `Reporte_Consolidado_3_Pestanias.xlsx`: Entregable final generado con fórmulas nativas vivas.
 * `README.md`: Documentación del caso de estudio ambiental.
+
+---
+
+## 7. Desarrollo y Extensión de la Biblioteca — Pipeline Agéntico
+
+Para evolucionar `icptools` por fases incrementales (ver [`BACKLOG.md`](BACKLOG.md)):
+
+1. **Especificación previa (`docs/specs/`)**: Antes de implementar un nuevo modelo matemático, ponderación, parser, esquema TOML o fórmula Excel, redactar la spec usando [`docs/specs/TEMPLATE.md`](docs/specs/TEMPLATE.md).
+2. **Skill de desarrollo**: Seguir el flujo por *vertical slices* en [`.agents/skills/icptools-dev-workflow/SKILL.md`](.agents/skills/icptools-dev-workflow/SKILL.md).
+3. **Regresión numérica y paridad con Excel (`tests/golden/`)**: Mantener `tests/golden/test_golden_pipelines.py` pasando con tolerancia `1e-12` y paridad numérica verificada vía LibreOffice headless (`0` errores en fórmulas). No sobrescribir archivos crudos ni reportes versionados en `examples/environmental_water_study/` ni en `local_data/`.
+4. **Verificación obligatoria antes de cerrar un cambio**:
+   ```bash
+   make check
+   ```
+   Ejecuta `ruff check .`, `ruff format --check .`, `mypy src/icptools` y `pytest`.

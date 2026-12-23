@@ -2,11 +2,13 @@
 Quality Control (QA/QC) module for ICP-MS and ICP-OES analysis under ISO 17025 / EPA guidelines.
 Evaluates % ISTD recovery, CCV/ICV/CRM recovery %, duplicate RPD %, and matrix spike recovery %.
 """
+
 from dataclasses import dataclass
-from typing import Dict, List, Optional, Tuple, Any
+from typing import Any, List, Optional, Tuple
+
 import pandas as pd
 
-from .models import Batch, Sample, SampleType, SampleMatrix
+from .models import Batch, SampleType
 
 
 @dataclass
@@ -28,6 +30,7 @@ class QCEvaluator:
     """
     Evaluates analytical quality controls for a Batch according to ISO 17025 / EPA criteria.
     """
+
     def __init__(
         self,
         batch: Batch,
@@ -50,19 +53,21 @@ class QCEvaluator:
         for sample in self.batch.samples:
             for is_name, rec in sample.is_recovery.items():
                 status = "PASS" if (self.is_min <= rec <= self.is_max) else "FAIL"
-                results.append(QCEvaluationResult(
-                    sample_id=sample.sample_id,
-                    sample_name=sample.sample_name or sample.sample_id,
-                    qc_type="ISTD",
-                    parameter=is_name,
-                    found_value=sample.raw_intensities.get(is_name, 0.0),
-                    target_value=None,
-                    recovery_or_rpd=rec,
-                    lower_limit=self.is_min,
-                    upper_limit=self.is_max,
-                    status=status,
-                    details=f"% ISTD = {rec:.1f}% (Limits: {self.is_min:.0f}-{self.is_max:.0f}%)"
-                ))
+                results.append(
+                    QCEvaluationResult(
+                        sample_id=sample.sample_id,
+                        sample_name=sample.sample_name or sample.sample_id,
+                        qc_type="ISTD",
+                        parameter=is_name,
+                        found_value=sample.raw_intensities.get(is_name, 0.0),
+                        target_value=None,
+                        recovery_or_rpd=rec,
+                        lower_limit=self.is_min,
+                        upper_limit=self.is_max,
+                        status=status,
+                        details=f"% ISTD = {rec:.1f}% (Limits: {self.is_min:.0f}-{self.is_max:.0f}%)",
+                    )
+                )
         return results
 
     def evaluate_check_standards(self) -> List[QCEvaluationResult]:
@@ -85,26 +90,32 @@ class QCEvaluator:
                 found = sample.instrument_concentrations.get(analyte, 0.0)
                 rec = (found / target) * 100.0 if target > 0 else 0.0
                 status = "PASS" if (low_lim <= rec <= high_lim) else "FAIL"
-                results.append(QCEvaluationResult(
-                    sample_id=sample.sample_id,
-                    sample_name=sample.sample_name or sample.sample_id,
-                    qc_type=qc_label,
-                    parameter=analyte,
-                    found_value=found,
-                    target_value=target,
-                    recovery_or_rpd=rec,
-                    lower_limit=low_lim,
-                    upper_limit=high_lim,
-                    status=status,
-                    details=f"% Rec = {rec:.1f}% (Found: {found:.2f}, Target: {target:.2f})"
-                ))
+                results.append(
+                    QCEvaluationResult(
+                        sample_id=sample.sample_id,
+                        sample_name=sample.sample_name or sample.sample_id,
+                        qc_type=qc_label,
+                        parameter=analyte,
+                        found_value=found,
+                        target_value=target,
+                        recovery_or_rpd=rec,
+                        lower_limit=low_lim,
+                        upper_limit=high_lim,
+                        status=status,
+                        details=f"% Rec = {rec:.1f}% (Found: {found:.2f}, Target: {target:.2f})",
+                    )
+                )
         return results
 
     def evaluate_duplicates(self) -> List[QCEvaluationResult]:
         """Evaluates analytical or field duplicates (DUP) calculating % RPD."""
         results = []
         for sample in self.batch.samples:
-            is_dup = sample.sample_type == SampleType.DUPLICATE or "dup" in (sample.sample_name or "").lower() or (sample.sample_id.endswith("_BETA"))
+            is_dup = (
+                sample.sample_type == SampleType.DUPLICATE
+                or "dup" in (sample.sample_name or "").lower()
+                or (sample.sample_id.endswith("_BETA"))
+            )
             if not is_dup:
                 continue
 
@@ -135,19 +146,21 @@ class QCEvaluator:
                     continue
                 rpd = (abs(c1 - c2) / mean_c) * 100.0
                 status = "PASS" if rpd <= self.dup_rpd_max else "FAIL"
-                results.append(QCEvaluationResult(
-                    sample_id=sample.sample_id,
-                    sample_name=sample.sample_name or sample.sample_id,
-                    qc_type="DUP",
-                    parameter=analyte,
-                    found_value=c2,
-                    target_value=c1,
-                    recovery_or_rpd=rpd,
-                    lower_limit=0.0,
-                    upper_limit=self.dup_rpd_max,
-                    status=status,
-                    details=f"RPD = {rpd:.1f}% (Parent: {c1:.2f}, Dup: {c2:.2f}, Max: {self.dup_rpd_max:.0f}%)"
-                ))
+                results.append(
+                    QCEvaluationResult(
+                        sample_id=sample.sample_id,
+                        sample_name=sample.sample_name or sample.sample_id,
+                        qc_type="DUP",
+                        parameter=analyte,
+                        found_value=c2,
+                        target_value=c1,
+                        recovery_or_rpd=rpd,
+                        lower_limit=0.0,
+                        upper_limit=self.dup_rpd_max,
+                        status=status,
+                        details=f"RPD = {rpd:.1f}% (Parent: {c1:.2f}, Dup: {c2:.2f}, Max: {self.dup_rpd_max:.0f}%)",
+                    )
+                )
         return results
 
     def evaluate_matrix_spikes(self) -> List[QCEvaluationResult]:
@@ -165,19 +178,21 @@ class QCEvaluator:
                 c_parent = parent.instrument_concentrations.get(analyte, 0.0) if parent else 0.0
                 rec = ((c_spiked - c_parent) / added) * 100.0
                 status = "PASS" if (self.spike_min <= rec <= self.spike_max) else "FAIL"
-                results.append(QCEvaluationResult(
-                    sample_id=sample.sample_id,
-                    sample_name=sample.sample_name or sample.sample_id,
-                    qc_type="SPIKE",
-                    parameter=analyte,
-                    found_value=c_spiked,
-                    target_value=c_parent + added,
-                    recovery_or_rpd=rec,
-                    lower_limit=self.spike_min,
-                    upper_limit=self.spike_max,
-                    status=status,
-                    details=f"% Rec = {rec:.1f}% (Spiked: {c_spiked:.2f}, Parent: {c_parent:.2f}, Added: {added:.2f})"
-                ))
+                results.append(
+                    QCEvaluationResult(
+                        sample_id=sample.sample_id,
+                        sample_name=sample.sample_name or sample.sample_id,
+                        qc_type="SPIKE",
+                        parameter=analyte,
+                        found_value=c_spiked,
+                        target_value=c_parent + added,
+                        recovery_or_rpd=rec,
+                        lower_limit=self.spike_min,
+                        upper_limit=self.spike_max,
+                        status=status,
+                        details=f"% Rec = {rec:.1f}% (Spiked: {c_spiked:.2f}, Parent: {c_parent:.2f}, Added: {added:.2f})",
+                    )
+                )
         return results
 
     def evaluate_all(self) -> List[QCEvaluationResult]:
@@ -211,7 +226,7 @@ def get_qc_summary(
         spike_limits=spike_limits,
         dup_rpd_max=dup_rpd_max,
     )
-    
+
     results = []
     if include_is:
         results.extend(evaluator.evaluate_is_recoveries())
@@ -221,18 +236,20 @@ def get_qc_summary(
 
     data = []
     for r in results:
-        data.append({
-            "Sample ID": r.sample_id,
-            "Sample Name": r.sample_name,
-            "QC Type": r.qc_type,
-            "Parameter": r.parameter,
-            "Found": r.found_value,
-            "Target": r.target_value,
-            "% Rec / RPD": r.recovery_or_rpd,
-            "Lower Limit": r.lower_limit,
-            "Upper Limit": r.upper_limit,
-            "Status": r.status,
-            "Details": r.details,
-        })
+        data.append(
+            {
+                "Sample ID": r.sample_id,
+                "Sample Name": r.sample_name,
+                "QC Type": r.qc_type,
+                "Parameter": r.parameter,
+                "Found": r.found_value,
+                "Target": r.target_value,
+                "% Rec / RPD": r.recovery_or_rpd,
+                "Lower Limit": r.lower_limit,
+                "Upper Limit": r.upper_limit,
+                "Status": r.status,
+                "Details": r.details,
+            }
+        )
 
     return pd.DataFrame(data)

@@ -2,26 +2,24 @@
 Command-line interface (CLI) for icptools.
 Provides commands to process ICP-MS/OES batches and generate auditable Excel reports directly from the terminal.
 """
+
 import argparse
 import sys
-from pathlib import Path
-import json
 
 from .parsers import (
-    parse_agilent_counts,
-    parse_agilent_calibration,
     apply_calibration_table,
     apply_sample_prep,
+    parse_agilent_counts,
 )
 from .pipeline import Processor
-from .reporting import export_excel_formula_report
 from .qc import get_qc_summary
+from .reporting import export_excel_formula_report
 
 
 def main():
     parser = argparse.ArgumentParser(
         prog="icptools",
-        description="icptools: Analytical processing and Excel formula report engine for ICP-MS and ICP-OES."
+        description="icptools: Analytical processing and Excel formula report engine for ICP-MS and ICP-OES.",
     )
     subparsers = parser.add_subparsers(dest="command", help="Sub-commands")
 
@@ -29,9 +27,20 @@ def main():
     proc_parser = subparsers.add_parser("process", help="Process an analytical batch and export Excel report.")
     proc_parser.add_argument("counts", type=str, help="Path to instrument counts file (.xlsx)")
     proc_parser.add_argument("-c", "--cal", type=str, default=None, help="Path to Agilent CAL.xlsx calibration table")
-    proc_parser.add_argument("-p", "--prep", type=str, default=None, help="Path to sample preparation table (.csv/.xlsx)")
-    proc_parser.add_argument("-o", "--output", type=str, default="Reporte_Analitico.xlsx", help="Output Excel file path")
-    proc_parser.add_argument("-w", "--weighting", type=str, default="none", choices=["none", "blank_offset", "1/x"], help="Calibration weighting model")
+    proc_parser.add_argument(
+        "-p", "--prep", type=str, default=None, help="Path to sample preparation table (.csv/.xlsx)"
+    )
+    proc_parser.add_argument(
+        "-o", "--output", type=str, default="Reporte_Analitico.xlsx", help="Output Excel file path"
+    )
+    proc_parser.add_argument(
+        "-w",
+        "--weighting",
+        type=str,
+        default="none",
+        choices=["none", "blank_offset", "1/x"],
+        help="Calibration weighting model",
+    )
     proc_parser.add_argument("-u", "--unit", type=str, default=None, help="Reported unit (e.g. ug/L or mg/L)")
     proc_parser.add_argument("--qc", action="store_true", help="Include QA/QC evaluation worksheet in output Excel")
 
