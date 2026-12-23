@@ -38,7 +38,7 @@ def main():
         "--weighting",
         type=str,
         default="none",
-        choices=["none", "blank_offset", "1/x"],
+        choices=["none", "blank_offset", "1/x", "1/x^2"],
         help="Calibration weighting model",
     )
     proc_parser.add_argument("-u", "--unit", type=str, default=None, help="Reported unit (e.g. ug/L or mg/L)")

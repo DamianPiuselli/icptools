@@ -1,4 +1,4 @@
-from .calibration import CalibrationModel
+from .calibration import VALID_WEIGHTINGS, CalibrationModel, estimate_instrumental_lod_loq
 from .models import (
     Analyte,
     Batch,
@@ -41,6 +41,8 @@ __all__ = [
     "SampleMatrix",
     "StandardMix",
     "CalibrationModel",
+    "VALID_WEIGHTINGS",
+    "estimate_instrumental_lod_loq",
     "Processor",
     "generate_reports",
     "get_results_dataframe",

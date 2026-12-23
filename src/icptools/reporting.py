@@ -116,6 +116,8 @@ def get_calibration_summary(processor: Processor) -> pd.DataFrame:
     """
     data = []
     for analyte_name, model in processor.calibration_models.items():
+        abs_res = [abs(v) for v in getattr(model, "pct_re", {}).values() if v is not None]
+        max_abs_re = float(max(abs_res)) if abs_res else None
         data.append(
             {
                 "Analyte": analyte_name,
@@ -124,6 +126,10 @@ def get_calibration_summary(processor: Processor) -> pd.DataFrame:
                 "Intercept": model.intercept,
                 "R-squared": model.r_squared,
                 "Fit Successful": model.fit_successful,
+                "N Points": getattr(model, "n_points", 0),
+                "Max Std (ug/L)": getattr(model, "max_std_conc", 0.0),
+                "BEC (ug/L)": getattr(model, "bec", None),
+                "Max |%RE|": max_abs_re,
             }
         )
 
@@ -278,10 +284,39 @@ def export_excel_formula_report(
     ws.cell(row=4, column=1, value="1. CALIBRATION STANDARDS & REGRESSION PARAMETERS").font = font_sec
 
     cal_headers = ["Standard ID", "Level"]
+    cal_col_info: Dict[str, Dict[str, int]] = {}
+    analyte_weight_modes: Dict[str, str] = {}
+    curr_cal_col = 3
     for a in target_analytes:
         is_name = batch.analyte_to_is.get(a, "None")
+        a_wt = getattr(batch, "analyte_weightings", {}).get(a, weighting or "none")
+        analyte_weight_modes[a] = a_wt
+        info_c: Dict[str, int] = {"nom": curr_cal_col, "ratio": curr_cal_col + 1}
         cal_headers.append(f"{a} Nominal (ug/L)")
         cal_headers.append(f"{a} Ratio ({a}/{is_name})")
+        curr_cal_col += 2
+        if a_wt in ("1/x", "1/x^2"):
+            info_c["weight"] = curr_cal_col
+            cal_headers.append(f"{a} Weight ({a_wt})")
+            curr_cal_col += 1
+        cal_col_info[a] = info_c
+
+    # Pre-compute per-analyte positive nominal floor for WLS weight formulas
+    analyte_x_floor: Dict[str, float] = {}
+    for a in target_analytes:
+        pos_concs: List[float] = []
+        std_ids_a = batch.analyte_calibration_standards.get(a)
+        for s in cal_samples:
+            is_std_a = True
+            if std_ids_a is not None:
+                is_std_a = (
+                    s.sample_id in std_ids_a
+                    or (s.sample_name is not None and s.sample_name in std_ids_a)
+                    or (s.data_file is not None and s.data_file in std_ids_a)
+                )
+            if is_std_a and a in s.known_concentrations and s.known_concentrations[a] > 0.0:
+                pos_concs.append(float(s.known_concentrations[a]))
+        analyte_x_floor[a] = min(pos_concs) if pos_concs else 1.0
 
     # Write calibration headers
     cal_head_row = 5
@@ -301,9 +336,11 @@ def export_excel_formula_report(
         ws.cell(row=r, column=1, value=s.sample_id).alignment = align_left
         ws.cell(row=r, column=2, value=s.level if s.level is not None else "").alignment = align_center
 
-        for a_idx, a in enumerate(target_analytes):
-            nom_col = 3 + a_idx * 2
-            ratio_col = 4 + a_idx * 2
+        for a in target_analytes:
+            c_info = cal_col_info[a]
+            nom_col = c_info["nom"]
+            ratio_col = c_info["ratio"]
+            a_wt = analyte_weight_modes[a]
 
             std_ids = batch.analyte_calibration_standards.get(a)
             is_std_for_a = True
@@ -326,10 +363,23 @@ def export_excel_formula_report(
                 c_rat = ws.cell(row=r, column=ratio_col, value=ratio_val)
                 c_rat.number_format = "0.000000"
                 c_rat.alignment = align_right
+
+                if "weight" in c_info:
+                    nom_let = get_column_letter(nom_col)
+                    x_flr = analyte_x_floor[a]
+                    if a_wt == "1/x":
+                        w_formula = f"=1/MAX({nom_let}{r},{x_flr!r})"
+                    else:
+                        w_formula = f"=1/(MAX({nom_let}{r},{x_flr!r})^2)"
+                    c_wt = ws.cell(row=r, column=c_info["weight"], value=w_formula)
+                    c_wt.number_format = "0.000000"
+                    c_wt.alignment = align_right
             else:
                 # Blank if this standard does not calibrate analyte 'a'
                 ws.cell(row=r, column=nom_col, value=None)
                 ws.cell(row=r, column=ratio_col, value=None)
+                if "weight" in c_info:
+                    ws.cell(row=r, column=c_info["weight"], value=None)
 
         for col_i in range(1, len(cal_headers) + 1):
             ws.cell(row=r, column=col_i).font = font_reg
@@ -355,8 +405,8 @@ def export_excel_formula_report(
     r_rsq = cal_end_row + 3
     r_loq = cal_end_row + 4
 
-    for a_idx, a in enumerate(target_analytes):
-        rat_col_letter = get_column_letter(4 + a_idx * 2)
+    for a in target_analytes:
+        rat_col_letter = get_column_letter(cal_col_info[a]["ratio"])
         slope_cells[a] = f"${rat_col_letter}${r_slope}"
         intercept_cells[a] = f"${rat_col_letter}${r_intercept}"
         rsq_cells[a] = f"${rat_col_letter}${r_rsq}"
@@ -373,9 +423,10 @@ def export_excel_formula_report(
         ws.cell(row=r, column=2, value="").fill = fill_param
         ws.cell(row=r, column=2).border = cell_border
 
-        for a_idx, a in enumerate(target_analytes):
-            nom_col_idx = 3 + a_idx * 2
-            rat_col_idx = 4 + a_idx * 2
+        for a in target_analytes:
+            c_info = cal_col_info[a]
+            nom_col_idx = c_info["nom"]
+            rat_col_idx = c_info["ratio"]
             nom_col_letter = get_column_letter(nom_col_idx)
             rat_col_letter = get_column_letter(rat_col_idx)
 
@@ -388,35 +439,73 @@ def export_excel_formula_report(
                 a_start_r = cal_start_row
                 a_end_r = cal_end_row
 
+            has_gaps = len(rows_for_a) > 0 and len(rows_for_a) < (a_end_r - a_start_r + 1)
+            x_rng = f"{nom_col_letter}{a_start_r}:{nom_col_letter}{a_end_r}"
+            y_rng = f"{rat_col_letter}{a_start_r}:{rat_col_letter}{a_end_r}"
+
             c_val = ws.cell(row=r, column=rat_col_idx)
             c_blank = ws.cell(row=r, column=nom_col_idx)
             c_blank.fill = fill_param
             c_blank.border = cell_border
+            if "weight" in c_info:
+                c_w_blank = ws.cell(row=r, column=c_info["weight"])
+                c_w_blank.fill = fill_param
+                c_w_blank.border = cell_border
 
-            a_wt = getattr(batch, "analyte_weightings", {}).get(a, weighting or "none")
+            a_wt = analyte_weight_modes[a]
 
             if p_idx == 0:  # Slope
-                if a_wt == "blank_offset":
-                    c_val.value = f"=SUMPRODUCT({nom_col_letter}{a_start_r}:{nom_col_letter}{a_end_r}, {rat_col_letter}{a_start_r}:{rat_col_letter}{a_end_r} - {intercept_cells[a]}) / SUMSQ({nom_col_letter}{a_start_r}:{nom_col_letter}{a_end_r})"
+                if a_wt in ("1/x", "1/x^2"):
+                    wt_let = get_column_letter(c_info["weight"])
+                    w_rng = f"{wt_let}{a_start_r}:{wt_let}{a_end_r}"
+                    c_val.value = (
+                        f"=(SUM({w_rng})*SUMPRODUCT({w_rng},{x_rng},{y_rng})"
+                        f"-SUMPRODUCT({w_rng},{x_rng})*SUMPRODUCT({w_rng},{y_rng}))"
+                        f"/(SUM({w_rng})*SUMPRODUCT({w_rng},{x_rng},{x_rng})"
+                        f"-(SUMPRODUCT({w_rng},{x_rng}))^2)"
+                    )
+                elif a_wt == "blank_offset":
+                    c_val.value = f"=SUMPRODUCT({x_rng}, {y_rng} - {intercept_cells[a]}) / SUMSQ({x_rng})"
                 else:
-                    c_val.value = f"=SLOPE({rat_col_letter}{a_start_r}:{rat_col_letter}{a_end_r}, {nom_col_letter}{a_start_r}:{nom_col_letter}{a_end_r})"
+                    c_val.value = f"=SLOPE({y_rng}, {x_rng})"
             elif p_idx == 1:  # Intercept
-                if a_wt == "blank_offset":
+                if a_wt in ("1/x", "1/x^2"):
+                    wt_let = get_column_letter(c_info["weight"])
+                    w_rng = f"{wt_let}{a_start_r}:{wt_let}{a_end_r}"
+                    c_val.value = (
+                        f"=(SUMPRODUCT({w_rng},{y_rng})-{slope_cells[a]}*SUMPRODUCT({w_rng},{x_rng}))/SUM({w_rng})"
+                    )
+                elif a_wt == "blank_offset":
                     zero_rows = [zr for zr in rows_for_a if ws.cell(row=zr, column=nom_col_idx).value == 0.0]
                     if zero_rows:
                         if len(zero_rows) == 1:
                             c_val.value = f"={rat_col_letter}{zero_rows[0]}"
                         else:
-                            c_val.value = f"=AVERAGE({rat_col_letter}{zero_rows[0]}:{rat_col_letter}{zero_rows[-1]})"
+                            zero_refs = ",".join(f"{rat_col_letter}{zr}" for zr in zero_rows)
+                            c_val.value = f"=AVERAGE({zero_refs})"
                     else:
-                        c_val.value = f"=INTERCEPT({rat_col_letter}{a_start_r}:{rat_col_letter}{a_end_r}, {nom_col_letter}{a_start_r}:{nom_col_letter}{a_end_r})"
+                        c_val.value = f"=INTERCEPT({y_rng}, {x_rng})"
                 else:
-                    c_val.value = f"=INTERCEPT({rat_col_letter}{a_start_r}:{rat_col_letter}{a_end_r}, {nom_col_letter}{a_start_r}:{nom_col_letter}{a_end_r})"
+                    c_val.value = f"=INTERCEPT({y_rng}, {x_rng})"
             elif p_idx == 2:  # R2
-                if a_wt == "blank_offset":
-                    c_val.value = f"=1 - SUMPRODUCT(({rat_col_letter}{a_start_r}:{rat_col_letter}{a_end_r} - ({slope_cells[a]}*{nom_col_letter}{a_start_r}:{nom_col_letter}{a_end_r} + {intercept_cells[a]}))^2) / DEVSQ({rat_col_letter}{a_start_r}:{rat_col_letter}{a_end_r})"
+                if a_wt in ("1/x", "1/x^2"):
+                    c_val.value = (
+                        f'=1-SUMPRODUCT(({x_rng}<>"")*({y_rng}-({slope_cells[a]}*{x_rng}+{intercept_cells[a]}))^2)'
+                        f"/DEVSQ({y_rng})"
+                    )
+                elif a_wt == "blank_offset":
+                    if has_gaps:
+                        c_val.value = (
+                            f'=1 - SUMPRODUCT(({x_rng}<>"")*({y_rng} - ({slope_cells[a]}*{x_rng} + {intercept_cells[a]}))^2)'
+                            f" / DEVSQ({y_rng})"
+                        )
+                    else:
+                        c_val.value = (
+                            f"=1 - SUMPRODUCT(({y_rng} - ({slope_cells[a]}*{x_rng} + {intercept_cells[a]}))^2)"
+                            f" / DEVSQ({y_rng})"
+                        )
                 else:
-                    c_val.value = f"=RSQ({rat_col_letter}{a_start_r}:{rat_col_letter}{a_end_r}, {nom_col_letter}{a_start_r}:{nom_col_letter}{a_end_r})"
+                    c_val.value = f"=RSQ({y_rng}, {x_rng})"
             elif p_idx == 3:  # LoQ
                 c_val.value = float(loq_dict.get(a, 0.1))
 
