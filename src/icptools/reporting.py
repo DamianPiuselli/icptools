@@ -1,5 +1,6 @@
+import io
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Union
+from typing import Any, BinaryIO, Dict, List, Optional, Union
 
 import pandas as pd
 
@@ -151,9 +152,122 @@ def _get_loq_format_and_decimals(loq_val: Optional[float]) -> tuple:
     return fmt, decimals
 
 
+def _write_qc_worksheet(
+    wb: Any,
+    batch: Batch,
+    title: str = "Control de Calidad (QA-QC)",
+) -> Any:
+    """Appends a formatted ISO 17025 QA/QC evaluation worksheet to ``wb``."""
+    from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+    from openpyxl.utils import get_column_letter
+
+    from .qc import QCEvaluator
+
+    font_title = Font(name="Calibri", size=13, bold=True, color="1F497D")
+    font_sub = Font(name="Calibri", size=10, italic=True, color="595959")
+    font_head = Font(name="Calibri", size=10, bold=True, color="FFFFFF")
+    font_reg = Font(name="Calibri", size=10)
+    fill_rep_head = PatternFill("solid", fgColor="366092")
+    fill_pass = PatternFill("solid", fgColor="E2EFDA")
+    fill_fail = PatternFill("solid", fgColor="FCE4D6")
+    font_pass = Font(name="Calibri", size=10, bold=True, color="375623")
+    font_fail = Font(name="Calibri", size=10, bold=True, color="C65911")
+    thin_border = Side(border_style="thin", color="D9D9D9")
+    cell_border = Border(left=thin_border, right=thin_border, top=thin_border, bottom=thin_border)
+    sample_head_border = Border(
+        left=thin_border, right=thin_border, top=thin_border, bottom=Side(border_style="medium", color="243F60")
+    )
+    align_center = Alignment(horizontal="center", vertical="center")
+    align_left = Alignment(horizontal="left", vertical="center")
+    align_right = Alignment(horizontal="right", vertical="center")
+
+    evaluator = QCEvaluator(batch)
+    qc_results = evaluator.evaluate_all()
+
+    ws_qc = wb.create_sheet(title=title[:31])
+    ws_qc.views.sheetView[0].showGridLines = True
+
+    ws_qc.cell(row=1, column=1, value="CONTROL DE CALIDAD ANALÍTICO (ISO 17025 / QA-QC)").font = font_title
+    ws_qc.cell(
+        row=2, column=1, value=f"Batch: {batch.name} | Evaluación de % ISTD, CCV/CRM, Duplicados y Spikes"
+    ).font = font_sub
+
+    qc_headers = [
+        "Sample ID",
+        "Sample Name",
+        "QC Type",
+        "Parameter",
+        "Found",
+        "Target",
+        "% Rec / RPD",
+        "Lower Limit",
+        "Upper Limit",
+        "Status",
+        "Details",
+    ]
+    qc_head_row = 4
+    for col_idx, h in enumerate(qc_headers, 1):
+        c = ws_qc.cell(row=qc_head_row, column=col_idx, value=h)
+        c.font = font_head
+        c.fill = fill_rep_head
+        c.border = sample_head_border
+        c.alignment = align_center
+
+    for idx, res in enumerate(qc_results):
+        r = qc_head_row + 1 + idx
+        ws_qc.cell(row=r, column=1, value=res.sample_id).alignment = align_left
+        ws_qc.cell(row=r, column=2, value=res.sample_name).alignment = align_left
+        ws_qc.cell(row=r, column=3, value=res.qc_type).alignment = align_center
+        ws_qc.cell(row=r, column=4, value=res.parameter).alignment = align_center
+
+        c_fnd = ws_qc.cell(row=r, column=5, value=res.found_value)
+        c_fnd.number_format = "#,##0.00"
+        c_fnd.alignment = align_right
+
+        c_tgt = ws_qc.cell(row=r, column=6, value=res.target_value if res.target_value is not None else "")
+        if res.target_value is not None:
+            c_tgt.number_format = "#,##0.00"
+        c_tgt.alignment = align_right
+
+        c_rec = ws_qc.cell(row=r, column=7, value=res.recovery_or_rpd)
+        c_rec.number_format = "0.0"
+        c_rec.alignment = align_right
+
+        c_low = ws_qc.cell(row=r, column=8, value=res.lower_limit)
+        c_low.number_format = "0.0"
+        c_low.alignment = align_right
+
+        c_upp = ws_qc.cell(row=r, column=9, value=res.upper_limit)
+        c_upp.number_format = "0.0"
+        c_upp.alignment = align_right
+
+        c_stat = ws_qc.cell(row=r, column=10, value=res.status)
+        c_stat.alignment = align_center
+        if res.status == "PASS":
+            c_stat.fill = fill_pass
+            c_stat.font = font_pass
+        else:
+            c_stat.fill = fill_fail
+            c_stat.font = font_fail
+
+        ws_qc.cell(row=r, column=11, value=res.details).alignment = align_left
+
+        for col_i in range(1, len(qc_headers) + 1):
+            ws_qc.cell(row=r, column=col_i).border = cell_border
+            if col_i != 10:
+                ws_qc.cell(row=r, column=col_i).font = font_reg
+
+    for col in ws_qc.columns:
+        col_letter = get_column_letter(col[0].column)
+        max_len = max(len(str(cell.value or "")) for cell in col)
+        ws_qc.column_dimensions[col_letter].width = max(max_len + 3, 12)
+
+    return ws_qc
+
+
 def export_excel_formula_report(
     batch: Batch,
-    output_path: Optional[Union[str, Path]] = None,
+    output_path: Optional[Union[str, Path, BinaryIO]] = None,
     instrument_loqs: Optional[Dict[str, float]] = None,
     analytes: Optional[List[str]] = None,
     samples: Optional[List[str]] = None,
@@ -176,8 +290,10 @@ def export_excel_formula_report(
     from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
     from openpyxl.utils import get_column_letter
 
-    out_file = Path(output_path) if output_path else None
-    if out_file:
+    is_stream = output_path is not None and hasattr(output_path, "write")
+    out_file: Optional[Path] = None
+    if output_path is not None and not is_stream:
+        out_file = Path(output_path)  # type: ignore[arg-type]
         out_file.parent.mkdir(parents=True, exist_ok=True)
 
     loq_dict = instrument_loqs or {}
@@ -802,93 +918,7 @@ def export_excel_formula_report(
         for s in batch.samples
     )
     if include_qc_sheet or has_qc_samples:
-        from .qc import QCEvaluator
-
-        evaluator = QCEvaluator(batch)
-        qc_results = evaluator.evaluate_all()
-
-        ws_qc = wb.create_sheet(title="Control de Calidad (QA-QC)")
-        ws_qc.views.sheetView[0].showGridLines = True
-
-        ws_qc.cell(row=1, column=1, value="CONTROL DE CALIDAD ANALÍTICO (ISO 17025 / QA-QC)").font = font_title
-        ws_qc.cell(
-            row=2, column=1, value=f"Batch: {batch.name} | Evaluación de % ISTD, CCV/CRM, Duplicados y Spikes"
-        ).font = font_sub
-
-        qc_headers = [
-            "Sample ID",
-            "Sample Name",
-            "QC Type",
-            "Parameter",
-            "Found",
-            "Target",
-            "% Rec / RPD",
-            "Lower Limit",
-            "Upper Limit",
-            "Status",
-            "Details",
-        ]
-        qc_head_row = 4
-        for col_idx, h in enumerate(qc_headers, 1):
-            c = ws_qc.cell(row=qc_head_row, column=col_idx, value=h)
-            c.font = font_head
-            c.fill = fill_rep_head
-            c.border = sample_head_border
-            c.alignment = align_center
-
-        fill_pass = PatternFill("solid", fgColor="E2EFDA")  # Light green
-        fill_fail = PatternFill("solid", fgColor="FCE4D6")  # Light red
-        font_pass = Font(name="Calibri", size=10, bold=True, color="375623")
-        font_fail = Font(name="Calibri", size=10, bold=True, color="C65911")
-
-        for idx, res in enumerate(qc_results):
-            r = qc_head_row + 1 + idx
-            ws_qc.cell(row=r, column=1, value=res.sample_id).alignment = align_left
-            ws_qc.cell(row=r, column=2, value=res.sample_name).alignment = align_left
-            ws_qc.cell(row=r, column=3, value=res.qc_type).alignment = align_center
-            ws_qc.cell(row=r, column=4, value=res.parameter).alignment = align_center
-
-            c_fnd = ws_qc.cell(row=r, column=5, value=res.found_value)
-            c_fnd.number_format = "#,##0.00"
-            c_fnd.alignment = align_right
-
-            c_tgt = ws_qc.cell(row=r, column=6, value=res.target_value if res.target_value is not None else "")
-            if res.target_value is not None:
-                c_tgt.number_format = "#,##0.00"
-            c_tgt.alignment = align_right
-
-            c_rec = ws_qc.cell(row=r, column=7, value=res.recovery_or_rpd)
-            c_rec.number_format = "0.0"
-            c_rec.alignment = align_right
-
-            c_low = ws_qc.cell(row=r, column=8, value=res.lower_limit)
-            c_low.number_format = "0.0"
-            c_low.alignment = align_right
-
-            c_upp = ws_qc.cell(row=r, column=9, value=res.upper_limit)
-            c_upp.number_format = "0.0"
-            c_upp.alignment = align_right
-
-            c_stat = ws_qc.cell(row=r, column=10, value=res.status)
-            c_stat.alignment = align_center
-            if res.status == "PASS":
-                c_stat.fill = fill_pass
-                c_stat.font = font_pass
-            else:
-                c_stat.fill = fill_fail
-                c_stat.font = font_fail
-
-            ws_qc.cell(row=r, column=11, value=res.details).alignment = align_left
-
-            for col_i in range(1, len(qc_headers) + 1):
-                ws_qc.cell(row=r, column=col_i).border = cell_border
-                if col_i != 10:
-                    ws_qc.cell(row=r, column=col_i).font = font_reg
-
-        for col in ws_qc.columns:
-            col_letter = get_column_letter(col[0].column)
-            max_len = max(len(str(cell.value or "")) for cell in col)
-            ws_qc.column_dimensions[col_letter].width = max(max_len + 3, 12)
+        _write_qc_worksheet(wb, batch)
 
     # -------------------------------------------------------------------------
     # Auto-adjust column widths
@@ -903,7 +933,9 @@ def export_excel_formula_report(
             max_len = max(max_len, len(val_str))
         ws.column_dimensions[col_letter].width = max(max_len + 3, 13)
 
-    if out_file:
+    if is_stream:
+        wb.save(output_path)
+    elif out_file:
         wb.save(out_file)
 
     meta = {
@@ -918,9 +950,43 @@ def export_excel_formula_report(
 
     if return_metadata:
         return wb, meta
+    if is_stream:
+        return output_path
     if out_file:
         return out_file
     return wb
+
+
+def export_excel_formula_bytes(
+    batch: Batch,
+    instrument_loqs: Optional[Dict[str, float]] = None,
+    analytes: Optional[List[str]] = None,
+    samples: Optional[List[str]] = None,
+    sheet_title: str = "Analytical_Report",
+    report_title: Optional[str] = None,
+    unit: Optional[str] = None,
+    weighting: Optional[str] = None,
+    decimals: Optional[Union[int, Dict[str, int]]] = None,
+    include_raw_cps: bool = False,
+    include_qc_sheet: bool = False,
+) -> bytes:
+    """Exports the native Excel formula report to an in-memory ``bytes`` payload."""
+    buf = io.BytesIO()
+    export_excel_formula_report(
+        batch=batch,
+        output_path=buf,
+        instrument_loqs=instrument_loqs,
+        analytes=analytes,
+        samples=samples,
+        sheet_title=sheet_title,
+        report_title=report_title,
+        unit=unit,
+        weighting=weighting,
+        decimals=decimals,
+        include_raw_cps=include_raw_cps,
+        include_qc_sheet=include_qc_sheet,
+    )
+    return buf.getvalue()
 
 
 def generate_split_dilution_report(
@@ -1028,7 +1094,7 @@ def generate_split_dilution_report(
 
 def export_split_dilution_report(
     batch: Batch,
-    output_path: Union[str, Path],
+    output_path: Union[str, Path, BinaryIO],
     high_analytes: List[str],
     low_analytes: List[str],
     instrument_loqs: Optional[Dict[str, float]] = None,
@@ -1040,7 +1106,8 @@ def export_split_dilution_report(
     decimals: Optional[Union[int, Dict[str, int]]] = None,
     report_title: Optional[str] = None,
     exclude_washes: bool = True,
-) -> Path:
+    include_qc_sheet: bool = False,
+) -> Union[Path, BinaryIO]:
     """
     Exports a 3-sheet Excel workbook using the native Excel formula report engine (export_excel_formula_report):
     - Sheet 1: 'Analitos Altos' (Native Agilent report for diluted samples and high analytes)
@@ -1050,8 +1117,11 @@ def export_split_dilution_report(
     from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
     from openpyxl.utils import get_column_letter
 
-    out_file = Path(output_path)
-    out_file.parent.mkdir(parents=True, exist_ok=True)
+    is_stream = not isinstance(output_path, (str, Path))
+    out_file: Optional[Path] = None
+    if isinstance(output_path, (str, Path)):
+        out_file = Path(output_path)
+        out_file.parent.mkdir(parents=True, exist_ok=True)
 
     # Filter samples if not provided
     if high_samples is None:
@@ -1209,5 +1279,49 @@ def export_split_dilution_report(
             max_len = max(max_len, len(val_str))
         ws_unif.column_dimensions[col_letter].width = max(max_len + 3, 13)
 
+    if include_qc_sheet:
+        _write_qc_worksheet(wb, batch)
+
+    if is_stream:
+        assert not isinstance(output_path, (str, Path))
+        wb.save(output_path)
+        return output_path
+    assert out_file is not None
     wb.save(out_file)
     return out_file
+
+
+def export_split_dilution_bytes(
+    batch: Batch,
+    high_analytes: List[str],
+    low_analytes: List[str],
+    instrument_loqs: Optional[Dict[str, float]] = None,
+    high_samples: Optional[List[str]] = None,
+    low_samples: Optional[List[str]] = None,
+    high_units: str = "mg/L",
+    low_units: str = "ug/L",
+    weighting: Optional[str] = None,
+    decimals: Optional[Union[int, Dict[str, int]]] = None,
+    report_title: Optional[str] = None,
+    exclude_washes: bool = True,
+    include_qc_sheet: bool = False,
+) -> bytes:
+    """Exports the 3-sheet split-dilution Excel workbook to an in-memory ``bytes`` payload."""
+    buf = io.BytesIO()
+    export_split_dilution_report(
+        batch=batch,
+        output_path=buf,
+        high_analytes=high_analytes,
+        low_analytes=low_analytes,
+        instrument_loqs=instrument_loqs,
+        high_samples=high_samples,
+        low_samples=low_samples,
+        high_units=high_units,
+        low_units=low_units,
+        weighting=weighting,
+        decimals=decimals,
+        report_title=report_title,
+        exclude_washes=exclude_washes,
+        include_qc_sheet=include_qc_sheet,
+    )
+    return buf.getvalue()

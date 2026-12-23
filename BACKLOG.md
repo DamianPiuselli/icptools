@@ -27,7 +27,7 @@ Roadmap for evolving **icptools** from a script-first ICP-MS/ICP-OES processing 
   - *Scope:* Spec in `docs/specs/`; add `Sample.excluded: bool = False`, `Sample.client_name: Optional[str] = None`, and `Batch.excluded_cal_points: Dict[str, List[str]]`; create `src/icptools/diagnostics.py` (strict `mypy`) emitting structured ICP-MS alerts (ISTD recovery drift/suppression, high CPS RSD, calibrator `%RE > 15%`, over-range `> Max Std`, significant `MBLK` vs. LoQ, unpaired duplicates).
   - *Acceptance:* Excluded samples/standards are preserved for audit while omitted from fits/reports; `tests/golden/` unchanged; `make check` passes.
 
-- [ ] **PR 1.3 — In-Memory (`bytes`) I/O, Generic Multi-Vendor Reader & Complete Multi-Dilution QA/QC Sheet** (`feat/inmemory-io-and-generic-reader`)
+- [x] **PR 1.3 — In-Memory (`bytes`) I/O, Generic Multi-Vendor Reader & Complete Multi-Dilution QA/QC Sheet** (`feat/inmemory-io-and-generic-reader`)
   - *Depends on:* PR 1.2
   - *Scope:* Spec in `docs/specs/`; accept `bytes`/`BytesIO` and sheet selection in `parse_agilent_counts`, `parse_agilent_calibration`, `parse_sample_prep`, and all Excel exporters (`export_excel_formula_report`, `export_split_dilution_report`, `export_multidilution_report`); add `src/icptools/parsers/generic.py` for CSV/TSV/Excel tables (Thermo, PerkinElmer, ICP-OES) with header-row/delimiter detection and column mapping; complete the QA/QC table rendering in `export_multidilution_report(include_qc_sheet=True)`.
   - *Acceptance:* File-path and in-memory `bytes` paths produce identical `Batch` and workbook outputs; `make check` passes.

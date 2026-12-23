@@ -3,15 +3,16 @@ Generalized multi-dilution and auto-ranging reporting engine for icptools.
 Supports N-dilution levels and automatic selection of the best dilution factor per analyte.
 """
 
+import io
 from pathlib import Path
-from typing import Dict, List, Optional, Union
+from typing import BinaryIO, Dict, List, Optional, Union
 
 import openpyxl
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 
 from .models import Batch, Sample, SampleType
-from .reporting import _get_loq_format_and_decimals, export_excel_formula_report
+from .reporting import _get_loq_format_and_decimals, _write_qc_worksheet, export_excel_formula_report
 
 
 def select_optimal_dilution(
@@ -69,21 +70,24 @@ def select_optimal_dilution(
 
 def export_multidilution_report(
     batch: Batch,
-    output_path: Union[str, Path],
+    output_path: Union[str, Path, BinaryIO],
     dilution_groups: Optional[Dict[str, List[str]]] = None,
     instrument_loqs: Optional[Dict[str, float]] = None,
     units: Optional[Dict[str, str]] = None,
     weighting: Optional[str] = None,
     report_title: Optional[str] = None,
     include_qc_sheet: bool = False,
-) -> Path:
+) -> Union[Path, BinaryIO]:
     """
     Exports an auditable multi-sheet Excel report for batches measured across N dilution levels:
     - Creates one auditable Agilent sheet for each distinct dilution level (e.g. 'Dilucion 1x', 'Dilucion 100x').
     - Creates a 'Reporte Unificado' client sheet linking dynamically to the appropriate tab per analyte.
     """
-    out_file = Path(output_path)
-    out_file.parent.mkdir(parents=True, exist_ok=True)
+    is_stream = not isinstance(output_path, (str, Path))
+    out_file: Optional[Path] = None
+    if isinstance(output_path, (str, Path)):
+        out_file = Path(output_path)
+        out_file.parent.mkdir(parents=True, exist_ok=True)
     loq_dict = instrument_loqs or {}
     unit_map = units or {}
 
@@ -239,14 +243,36 @@ def export_multidilution_report(
         ws_unif.column_dimensions[col_letter].width = max(max_len + 3, 13)
 
     if include_qc_sheet:
-        from .qc import QCEvaluator
+        _write_qc_worksheet(wb, batch)
 
-        evaluator = QCEvaluator(batch)
-        evaluator.evaluate_all()
-        ws_qc = wb.create_sheet(title="Control de Calidad (QA-QC)")
-        ws_qc.views.sheetView[0].showGridLines = True
-        ws_qc.cell(row=1, column=1, value="CONTROL DE CALIDAD ANALÍTICO (ISO 17025 / QA-QC)").font = font_title
-        ws_qc.cell(row=2, column=1, value=f"Batch: {batch.name} | Resumen QA/QC").font = font_sub
-
+    if is_stream:
+        assert not isinstance(output_path, (str, Path))
+        wb.save(output_path)
+        return output_path
+    assert out_file is not None
     wb.save(out_file)
     return out_file
+
+
+def export_multidilution_bytes(
+    batch: Batch,
+    dilution_groups: Optional[Dict[str, List[str]]] = None,
+    instrument_loqs: Optional[Dict[str, float]] = None,
+    units: Optional[Dict[str, str]] = None,
+    weighting: Optional[str] = None,
+    report_title: Optional[str] = None,
+    include_qc_sheet: bool = False,
+) -> bytes:
+    """Exports the multi-dilution auto-ranging Excel workbook to an in-memory ``bytes`` payload."""
+    buf = io.BytesIO()
+    export_multidilution_report(
+        batch=batch,
+        output_path=buf,
+        dilution_groups=dilution_groups,
+        instrument_loqs=instrument_loqs,
+        units=units,
+        weighting=weighting,
+        report_title=report_title,
+        include_qc_sheet=include_qc_sheet,
+    )
+    return buf.getvalue()

@@ -1,7 +1,8 @@
+import io
 import re
 import warnings
 from pathlib import Path
-from typing import Dict, Optional, Union
+from typing import BinaryIO, Dict, Optional, Union
 
 import pandas as pd
 
@@ -33,20 +34,47 @@ def _parse_analyte_header(col_str: str):
     return None
 
 
+def _open_excel_source(
+    file_path: Union[str, Path, bytes, BinaryIO],
+    sheet_name: Union[str, int],
+) -> tuple[pd.DataFrame, str]:
+    """Reads an Excel sheet from a path, bytes buffer, or stream and returns (df, label)."""
+    if isinstance(file_path, (bytes, bytearray)):
+        buf = io.BytesIO(bytes(file_path))
+        label = "Uploaded_Batch"
+        with warnings.catch_warnings():
+            warnings.filterwarnings("ignore", category=UserWarning, module="openpyxl")
+            df = pd.read_excel(buf, sheet_name=sheet_name)
+        return df, label
+    if hasattr(file_path, "read"):
+        label = Path(str(getattr(file_path, "name", "") or "Uploaded_Batch")).stem or "Uploaded_Batch"
+        with warnings.catch_warnings():
+            warnings.filterwarnings("ignore", category=UserWarning, module="openpyxl")
+            df = pd.read_excel(file_path, sheet_name=sheet_name)
+        return df, label
+    path = Path(file_path)
+    if not path.exists():
+        raise FileNotFoundError(f"File not found: {path}")
+    with warnings.catch_warnings():
+        warnings.filterwarnings("ignore", category=UserWarning, module="openpyxl")
+        df = pd.read_excel(path, sheet_name=sheet_name)
+    return df, path.stem
+
+
 def parse_agilent_counts(
-    file_path: Union[str, Path],
+    file_path: Union[str, Path, bytes, BinaryIO],
     sheet_name: Union[str, int] = "Sheet1",
     batch_name: Optional[str] = None,
     is_mapping: Optional[Dict[str, str]] = None,
     include_gas_mode: bool = False,
 ) -> Batch:
     """
-    Parses an Agilent MassHunter exported Excel counts file into a Batch.
+    Parses an Agilent MassHunter exported Excel counts file (path, bytes, or stream) into a Batch.
 
     Args:
-        file_path: Path to the .xlsx file.
+        file_path: Path, bytes, or binary stream of the .xlsx file.
         sheet_name: Sheet containing the counts table (default: 'Sheet1').
-        batch_name: Optional batch name. Defaults to filename stem.
+        batch_name: Optional batch name. Defaults to filename stem or 'Uploaded_Batch'.
         is_mapping: Optional dictionary mapping analyte names (e.g. 'Cr52' or 'Cr')
                     to internal standard names (e.g. 'Sc45'). If not provided,
                     each analyte is paired to the internal standard with the nearest mass.
@@ -57,17 +85,10 @@ def parse_agilent_counts(
     Returns:
         A populated Batch instance.
     """
-    path = Path(file_path)
-    if not path.exists():
-        raise FileNotFoundError(f"File not found: {path}")
-
-    # Suppress benign openpyxl data validation extension warnings
-    with warnings.catch_warnings():
-        warnings.filterwarnings("ignore", category=UserWarning, module="openpyxl")
-        df = pd.read_excel(path, sheet_name=sheet_name)
+    df, default_name = _open_excel_source(file_path, sheet_name)
 
     if df.empty:
-        raise ValueError(f"Spreadsheet at {path} is empty.")
+        raise ValueError(f"Spreadsheet '{default_name}' is empty.")
 
     row0 = df.iloc[0]
 
@@ -105,7 +126,7 @@ def parse_agilent_counts(
                         rsd_cols[i] = i + 1
 
     if not raw_analyte_cols:
-        raise ValueError(f"No valid CPS analyte columns detected in {path}.")
+        raise ValueError(f"No valid CPS analyte columns detected in '{default_name}'.")
 
     # Disambiguate names when multi-gas collisions occur
     from collections import Counter
@@ -121,7 +142,7 @@ def parse_agilent_counts(
             final_name = base_name
         analyte_cols[col_idx] = (final_name, element, mass, is_istd, gas_mode)
 
-    batch = Batch(name=batch_name or path.stem)
+    batch = Batch(name=batch_name or default_name)
 
     # 3. Add Analyte objects
     istd_analytes = []
@@ -270,9 +291,12 @@ def parse_agilent_counts(
     return batch
 
 
-def parse_agilent_calibration(file_path: Union[str, Path], sheet_name: Union[str, int] = "Sheet1") -> Dict[str, dict]:
+def parse_agilent_calibration(
+    file_path: Union[str, Path, bytes, BinaryIO],
+    sheet_name: Union[str, int] = "Sheet1",
+) -> Dict[str, dict]:
     """
-    Parses an Agilent MassHunter exported Calibration table Excel file (e.g. CAL.xlsx).
+    Parses an Agilent MassHunter exported Calibration table Excel file (path, bytes, or stream).
     Normalizes known concentration levels to ug/L regardless of original unit in Excel (ppm, ppb, etc.).
 
     Returns a dict mapping element/analyte symbol to:
@@ -282,16 +306,10 @@ def parse_agilent_calibration(file_path: Union[str, Path], sheet_name: Union[str
             'levels': {level_num (int): conc_ug_per_L (float)}
         }
     """
-    path = Path(file_path)
-    if not path.exists():
-        raise FileNotFoundError(f"File not found: {path}")
-
-    with warnings.catch_warnings():
-        warnings.filterwarnings("ignore", category=UserWarning, module="openpyxl")
-        df = pd.read_excel(path, sheet_name=sheet_name)
+    df, default_name = _open_excel_source(file_path, sheet_name)
 
     if df.empty:
-        raise ValueError(f"Calibration spreadsheet at {path} is empty.")
+        raise ValueError(f"Calibration spreadsheet '{default_name}' is empty.")
 
     # Identify header columns from row 0
     row0 = df.iloc[0]
