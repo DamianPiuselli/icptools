@@ -17,7 +17,14 @@ from ..calibration import estimate_instrumental_lod_loq
 from ..models import Batch, Sample, SampleMatrix, SampleType, StandardMix
 from ..multidilution import export_multidilution_bytes, select_optimal_dilution
 from ..parsers.agilent import apply_calibration_table, parse_agilent_calibration, parse_agilent_counts
-from ..parsers.generic import detect_delimiter, list_excel_sheets, parse_generic_counts, read_raw_table
+from ..parsers.generic import (
+    _parse_generic_analyte_header,
+    detect_delimiter,
+    infer_generic_column_mapping,
+    list_excel_sheets,
+    parse_generic_counts,
+    read_raw_table,
+)
 from ..parsers.prep import apply_sample_prep
 from ..pipeline import Processor
 from ..profiles.recipe import RunRecipe, SampleOverride
@@ -71,6 +78,11 @@ def load_batch_from_bytes(
     prep_bytes: Optional[bytes] = None,
     prep_name: Optional[str] = None,
     prep_sheet: Union[int, str] = 0,
+    sample_col: Optional[str] = None,
+    type_col: Optional[str] = None,
+    level_col: Optional[str] = None,
+    dilution_col: Optional[str] = None,
+    comment_col: Optional[str] = None,
     analyte_cols: Optional[List[str]] = None,
     istd_cols: Optional[List[str]] = None,
 ) -> Batch:
@@ -84,6 +96,11 @@ def load_batch_from_bytes(
             header_row=header_row,
             delimiter=delimiter,
             decimal=decimal,
+            sample_col=sample_col,
+            type_col=type_col,
+            level_col=level_col,
+            dilution_col=dilution_col,
+            comment_col=comment_col,
             analyte_cols=analyte_cols,
             istd_cols=istd_cols,
         )
@@ -659,6 +676,73 @@ def evaluate_overrange_cue(batch: Batch, processor: Processor) -> Dict[str, Any]
         "headline": "All unknown measurements are at or below the maximum calibration standard.",
         "details": f"Checked {len(unknowns)} active unknown sample(s).",
     }
+
+
+def build_generic_column_roles_df(
+    raw_df: pd.DataFrame,
+    *,
+    meta_cols: set[str],
+    analyte_cols: Optional[List[str]] = None,
+    istd_cols: Optional[List[str]] = None,
+    decimal: str = ".",
+) -> pd.DataFrame:
+    """
+    Builds a PyArrow/WASM-safe DataFrame assigning every non-metadata column a role:
+    ``"Analyte"``, ``"ISTD"``, or ``"Ignore"``.
+    """
+    if raw_df is None or raw_df.empty:
+        return pd.DataFrame(columns=["Column", "First Value", "Detected", "Role"])
+
+    if analyte_cols is None and istd_cols is None:
+        inferred = infer_generic_column_mapping(raw_df, decimal=decimal)
+        active_analytes = set(inferred["analyte_cols"])
+        active_istds = set(inferred["istd_cols"])
+    else:
+        active_analytes = set(analyte_cols or [])
+        active_istds = set(istd_cols or [])
+
+    rows: List[Dict[str, str]] = []
+    for col in raw_df.columns:
+        col_str = str(col)
+        if col_str in meta_cols:
+            continue
+        non_null = raw_df[col].dropna()
+        first_val = str(non_null.iloc[0])[:32] if not non_null.empty else "—"
+        parsed = _parse_generic_analyte_header(col_str, allow_bare_element=True)
+        if parsed is not None:
+            p_name, _p_elem, _p_mass, p_is_istd, p_gas = parsed
+            tag = f"{p_name} [{p_gas}]" if p_gas else p_name
+            detected = f"{tag} (ISTD)" if p_is_istd else tag
+        else:
+            detected = "Unrecognized"
+
+        if col_str in active_istds:
+            role = "ISTD"
+        elif col_str in active_analytes:
+            role = "Analyte"
+        else:
+            role = "Ignore"
+
+        rows.append({"Column": col_str, "First Value": first_val, "Detected": detected, "Role": role})
+    return pd.DataFrame(rows)
+
+
+def extract_generic_column_roles_from_df(edited_df: pd.DataFrame) -> Tuple[List[str], List[str]]:
+    """Extracts ``(analyte_cols, istd_cols)`` from the Tab 0 generic column role editor."""
+    analyte_cols: List[str] = []
+    istd_cols: List[str] = []
+    if edited_df is None or edited_df.empty:
+        return analyte_cols, istd_cols
+    for _, row in edited_df.iterrows():
+        col_name = str(row.get("Column", "")).strip()
+        if not col_name:
+            continue
+        role = str(row.get("Role", "Ignore")).strip()
+        if role == "ISTD":
+            istd_cols.append(col_name)
+        elif role == "Analyte":
+            analyte_cols.append(col_name)
+    return analyte_cols, istd_cols
 
 
 def build_samples_editor_df(batch: Batch) -> pd.DataFrame:

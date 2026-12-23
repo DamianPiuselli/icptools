@@ -19,6 +19,7 @@ from icptools.app.helpers import (
     build_calibration_points_df,
     build_client_preview_df,
     build_demo_dataset,
+    build_generic_column_roles_df,
     build_samples_editor_df,
     build_standard_mix_matrix,
     evaluate_calibration_cue,
@@ -29,6 +30,7 @@ from icptools.app.helpers import (
     export_workbook_bytes,
     extract_analyte_method_from_df,
     extract_calibration_matrix_from_df,
+    extract_generic_column_roles_from_df,
     extract_sample_overrides_from_df,
     load_batch_from_bytes,
     parse_calibration_file_to_matrix,
@@ -192,3 +194,25 @@ def test_calibration_matrix_method_table_and_mix_helpers() -> None:
     cal_mat_csv, _ = parse_calibration_file_to_matrix(batch, csv_bytes, "cal_matrix.csv")
     assert cal_mat_csv["S2"]["Cr52"] == pytest.approx(5.0)
     assert cal_mat_csv["S4"]["Pb208"] == pytest.approx(50.0)
+
+
+def test_generic_column_roles_df_roundtrip() -> None:
+    raw_df = pd.DataFrame(
+        {
+            "Vial": ["BLK", "STD1"],
+            "Cr": [10.0, 500.0],
+            "Rh103": [50000.0, 49500.0],
+            "Comment": ["ok", "ok"],
+        }
+    )
+    roles_df = build_generic_column_roles_df(raw_df, meta_cols={"Vial"})
+    role_map = dict(zip(roles_df["Column"], roles_df["Role"], strict=True))
+    assert role_map["Cr"] == "Analyte"
+    assert role_map["Rh103"] == "Analyte"
+    assert role_map["Comment"] == "Ignore"
+
+    # Promote Rh103 to ISTD
+    roles_df.loc[roles_df["Column"] == "Rh103", "Role"] = "ISTD"
+    analytes, istds = extract_generic_column_roles_from_df(roles_df)
+    assert analytes == ["Cr"]
+    assert istds == ["Rh103"]

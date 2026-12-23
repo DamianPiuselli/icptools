@@ -6,6 +6,7 @@ from .agilent import (
 from .generic import (
     detect_delimiter,
     detect_header_row,
+    infer_generic_column_mapping,
     list_excel_sheets,
     parse_generic_counts,
     read_raw_table,
@@ -24,6 +25,7 @@ __all__ = [
     "list_excel_sheets",
     "detect_delimiter",
     "detect_header_row",
+    "infer_generic_column_mapping",
     "read_raw_table",
     "parse_generic_counts",
 ]

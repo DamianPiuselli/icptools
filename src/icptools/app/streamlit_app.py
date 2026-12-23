@@ -34,6 +34,7 @@ from icptools.app.helpers import (
     build_calibration_points_df,
     build_client_preview_df,
     build_demo_dataset,
+    build_generic_column_roles_df,
     build_samples_editor_df,
     build_standard_mix_matrix,
     evaluate_calibration_cue,
@@ -45,6 +46,7 @@ from icptools.app.helpers import (
     extract_analyte_method_from_df,
     extract_calibration_concentrations_from_batch,
     extract_calibration_matrix_from_df,
+    extract_generic_column_roles_from_df,
     extract_sample_overrides_from_df,
     get_calibration_standards,
     load_batch_from_bytes,
@@ -54,7 +56,13 @@ from icptools.app.helpers import (
 from icptools.calibration import VALID_WEIGHTINGS
 from icptools.diagnostics import diagnostics_to_dataframe, run_diagnostics
 from icptools.models import SampleMatrix, SampleType, StandardMix
-from icptools.parsers.generic import detect_delimiter, detect_header_row, list_excel_sheets, read_raw_table
+from icptools.parsers.generic import (
+    detect_delimiter,
+    detect_header_row,
+    infer_generic_column_mapping,
+    list_excel_sheets,
+    read_raw_table,
+)
 from icptools.profiles.profile import LabProfile, QCLimits
 from icptools.profiles.recipe import RunRecipe, SampleOverride
 from icptools.profiles.standards_mixes import BUILTIN_STANDARD_MIXES
@@ -165,6 +173,15 @@ def _init_defaults() -> None:
         st.session_state["header_row"] = 0
         st.session_state["delimiter"] = None
         st.session_state["decimal"] = "."
+        st.session_state["sample_col"] = None
+        st.session_state["type_col"] = None
+        st.session_state["level_col"] = None
+        st.session_state["dilution_col"] = None
+        st.session_state["comment_col"] = None
+        st.session_state["analyte_cols"] = []
+        st.session_state["istd_cols"] = []
+        st.session_state["col_map_custom"] = False
+        st.session_state["col_map_nonce"] = 0
         st.session_state["default_weighting"] = "blank_offset"
         st.session_state["analyte_weightings"] = {}
         st.session_state["analyte_to_is"] = {}
@@ -202,6 +219,15 @@ def _apply_recipe_to_state(recipe: RunRecipe) -> None:
     st.session_state["header_row"] = int(recipe.header_row)
     st.session_state["delimiter"] = recipe.delimiter
     st.session_state["decimal"] = recipe.decimal
+    st.session_state["sample_col"] = recipe.sample_col
+    st.session_state["type_col"] = recipe.type_col
+    st.session_state["level_col"] = recipe.level_col
+    st.session_state["dilution_col"] = recipe.dilution_col
+    st.session_state["comment_col"] = recipe.comment_col
+    st.session_state["analyte_cols"] = list(recipe.analyte_cols)
+    st.session_state["istd_cols"] = list(recipe.istd_cols)
+    st.session_state["col_map_custom"] = bool(recipe.analyte_cols or recipe.istd_cols)
+    st.session_state["col_map_nonce"] = int(st.session_state.get("col_map_nonce", 0)) + 1
     st.session_state["default_weighting"] = recipe.default_weighting
     st.session_state["analyte_weightings"] = dict(recipe.analyte_weightings)
     st.session_state["analyte_to_is"] = dict(recipe.analyte_to_is)
@@ -298,6 +324,26 @@ def _render_step_nav(current_idx: int) -> None:
                     st.rerun()
 
 
+def _clear_file_specific_overrides() -> None:
+    st.session_state["sample_col"] = None
+    st.session_state["type_col"] = None
+    st.session_state["level_col"] = None
+    st.session_state["dilution_col"] = None
+    st.session_state["comment_col"] = None
+    st.session_state["analyte_cols"] = []
+    st.session_state["istd_cols"] = []
+    st.session_state["col_map_custom"] = False
+    st.session_state["calibration_concentrations"] = {}
+    st.session_state["analyte_to_is"] = {}
+    st.session_state["analyte_weightings"] = {}
+    st.session_state["excluded_samples"] = []
+    st.session_state["excluded_cal_points"] = {}
+    st.session_state["sample_overrides"] = []
+    st.session_state["col_map_nonce"] = int(st.session_state.get("col_map_nonce", 0)) + 1
+    st.session_state["cal_editor_nonce"] = int(st.session_state.get("cal_editor_nonce", 0)) + 1
+    st.session_state["method_editor_nonce"] = int(st.session_state.get("method_editor_nonce", 0)) + 1
+
+
 def _build_current_recipe(
     batch_name: str,
     *,
@@ -316,6 +362,13 @@ def _build_current_recipe(
         header_row=int(st.session_state["header_row"]),
         delimiter=st.session_state["delimiter"],
         decimal=str(st.session_state["decimal"]),
+        sample_col=st.session_state["sample_col"],
+        type_col=st.session_state["type_col"],
+        level_col=st.session_state["level_col"],
+        dilution_col=st.session_state["dilution_col"],
+        comment_col=st.session_state["comment_col"],
+        analyte_cols=list(st.session_state["analyte_cols"]) if st.session_state["col_map_custom"] else [],
+        istd_cols=list(st.session_state["istd_cols"]) if st.session_state["col_map_custom"] else [],
         report_title=str(st.session_state["report_title"]),
         notes=str(st.session_state["notes"]),
         excluded_samples=list(st.session_state["excluded_samples"]),
@@ -403,6 +456,7 @@ def _render_sidebar() -> None:
         if up_counts is not None:
             raw = up_counts.getvalue()
             if raw != st.session_state["counts_bytes"] or up_counts.name != st.session_state["counts_name"]:
+                _clear_file_specific_overrides()
                 st.session_state["counts_bytes"] = raw
                 st.session_state["counts_name"] = up_counts.name
                 is_csv = up_counts.name.lower().endswith((".csv", ".tsv", ".txt"))
@@ -527,6 +581,7 @@ def _render_landing_page() -> None:
         )
         if landing_up is not None:
             raw = landing_up.getvalue()
+            _clear_file_specific_overrides()
             st.session_state["counts_bytes"] = raw
             st.session_state["counts_name"] = landing_up.name
             is_csv = landing_up.name.lower().endswith((".csv", ".tsv", ".txt"))
@@ -641,6 +696,9 @@ def main() -> None:
     load_error: Optional[str] = None
     profile_cal_matches: Dict[str, str] = {}
     try:
+        use_custom_roles = bool(
+            st.session_state["col_map_custom"] or st.session_state["analyte_cols"] or st.session_state["istd_cols"]
+        )
         batch = load_batch_from_bytes(
             st.session_state["counts_bytes"],
             st.session_state["counts_name"],
@@ -653,6 +711,13 @@ def main() -> None:
             cal_sheet=st.session_state["cal_sheet"],
             prep_bytes=st.session_state["prep_bytes"],
             prep_name=st.session_state["prep_name"],
+            sample_col=st.session_state["sample_col"],
+            type_col=st.session_state["type_col"],
+            level_col=st.session_state["level_col"],
+            dilution_col=st.session_state["dilution_col"],
+            comment_col=st.session_state["comment_col"],
+            analyte_cols=list(st.session_state["analyte_cols"]) if use_custom_roles else None,
+            istd_cols=list(st.session_state["istd_cols"]) if use_custom_roles else None,
         )
         if active_profile is not None:
             active_profile.apply_istd_preferences(batch)
@@ -757,26 +822,177 @@ def main() -> None:
                     st.session_state["lab_name"] = lab_in
 
                 if st.session_state["parser_mode"] == "generic":
-                    gc1, gc2 = st.columns(2)
-                    delim_opts: List[str] = [",", ";", "\t"]
-                    cur_d = st.session_state["delimiter"] or ","
-                    sel_d = gc1.selectbox(
-                        "Delimiter",
-                        options=delim_opts,
-                        index=delim_opts.index(cur_d) if cur_d in delim_opts else 0,
-                        format_func=lambda d: {",": "Comma (,)", ";": "Semicolon (;)", "\t": "Tab (\\t)"}[d],
+                    if sheets:
+                        hdr_val_xl = st.number_input(
+                            "Header row (0-based)",
+                            min_value=0,
+                            max_value=50,
+                            value=int(st.session_state["header_row"]),
+                            key="tab0_hdr_row_xl",
+                            help=FIELD_HELP["header_row"],
+                        )
+                        if int(hdr_val_xl) != int(st.session_state["header_row"]):
+                            st.session_state["header_row"] = int(hdr_val_xl)
+                            st.rerun()
+                    else:
+                        gc1, gc2 = st.columns(2)
+                        delim_opts: List[str] = [",", ";", "\t"]
+                        cur_d = st.session_state["delimiter"] or ","
+                        sel_d = gc1.selectbox(
+                            "Delimiter",
+                            options=delim_opts,
+                            index=delim_opts.index(cur_d) if cur_d in delim_opts else 0,
+                            format_func=lambda d: {",": "Comma (,)", ";": "Semicolon (;)", "\t": "Tab (\\t)"}[d],
+                        )
+                        sel_dec = gc2.selectbox(
+                            "Decimal separator",
+                            options=[".", ","],
+                            index=0 if st.session_state["decimal"] == "." else 1,
+                        )
+                        if (
+                            sel_d is not None
+                            and sel_dec is not None
+                            and (sel_d != st.session_state["delimiter"] or sel_dec != st.session_state["decimal"])
+                        ):
+                            st.session_state["delimiter"] = sel_d
+                            st.session_state["decimal"] = sel_dec
+                            st.rerun()
+
+            if st.session_state["parser_mode"] == "generic":
+                raw_for_map: Optional[pd.DataFrame] = None
+                try:
+                    raw_for_map = _cached_raw_preview(
+                        st.session_state["counts_bytes"],
+                        st.session_state["counts_name"],
+                        st.session_state["counts_sheet"],
+                        int(st.session_state["header_row"]),
+                        st.session_state["delimiter"],
+                        str(st.session_state["decimal"]),
                     )
-                    sel_dec = gc2.selectbox(
-                        "Decimal separator", options=[".", ","], index=0 if st.session_state["decimal"] == "." else 1
-                    )
-                    if (
-                        sel_d is not None
-                        and sel_dec is not None
-                        and (sel_d != st.session_state["delimiter"] or sel_dec != st.session_state["decimal"])
-                    ):
-                        st.session_state["delimiter"] = sel_d
-                        st.session_state["decimal"] = sel_dec
-                        st.rerun()
+                except Exception as exc:
+                    st.warning(f"Cannot read columns for mapping: {exc}")
+
+                if raw_for_map is not None and not raw_for_map.empty:
+                    with st.container(border=True):
+                        st.subheader("B. Column mapping & analyte / ISTD roles")
+                        st.caption(FIELD_HELP["generic_column_mapping"])
+                        all_cols = [str(c) for c in raw_for_map.columns]
+                        inferred_map = infer_generic_column_mapping(
+                            raw_for_map, decimal=str(st.session_state["decimal"])
+                        )
+                        col_map_nonce = int(st.session_state.get("col_map_nonce", 0))
+                        opt_cols = ["(None)"] + all_cols
+
+                        def _meta_idx(key: str, options: List[str], fallback: Optional[str]) -> int:
+                            cur = st.session_state.get(key)
+                            target = cur if (cur is not None and cur in options) else fallback
+                            if target is not None and target in options:
+                                return options.index(target)
+                            return 0
+
+                        mc1, mc2, mc3, mc4, mc5 = st.columns(5)
+                        sel_sample_col = mc1.selectbox(
+                            "Sample ID",
+                            options=all_cols,
+                            index=_meta_idx("sample_col", all_cols, inferred_map["sample_col"]),
+                            key=f"cmap_sample_{col_map_nonce}",
+                        )
+                        sel_type_col = mc2.selectbox(
+                            "Type",
+                            options=opt_cols,
+                            index=_meta_idx("type_col", opt_cols, inferred_map["type_col"]),
+                            key=f"cmap_type_{col_map_nonce}",
+                        )
+                        sel_level_col = mc3.selectbox(
+                            "Level",
+                            options=opt_cols,
+                            index=_meta_idx("level_col", opt_cols, inferred_map["level_col"]),
+                            key=f"cmap_level_{col_map_nonce}",
+                        )
+                        sel_dil_col = mc4.selectbox(
+                            "Dilution",
+                            options=opt_cols,
+                            index=_meta_idx("dilution_col", opt_cols, inferred_map["dilution_col"]),
+                            key=f"cmap_dil_{col_map_nonce}",
+                        )
+                        sel_cmt_col = mc5.selectbox(
+                            "Comment",
+                            options=opt_cols,
+                            index=_meta_idx("comment_col", opt_cols, inferred_map["comment_col"]),
+                            key=f"cmap_cmt_{col_map_nonce}",
+                        )
+
+                        chosen_meta: set[str] = {
+                            str(c)
+                            for c in (sel_sample_col, sel_type_col, sel_level_col, sel_dil_col, sel_cmt_col)
+                            if c is not None and c != "(None)"
+                        }
+                        use_saved_roles = bool(st.session_state["col_map_custom"])
+                        roles_df = build_generic_column_roles_df(
+                            raw_for_map,
+                            meta_cols=chosen_meta,
+                            analyte_cols=list(st.session_state["analyte_cols"]) if use_saved_roles else None,
+                            istd_cols=list(st.session_state["istd_cols"]) if use_saved_roles else None,
+                            decimal=str(st.session_state["decimal"]),
+                        )
+                        edited_roles = st.data_editor(
+                            roles_df,
+                            hide_index=True,
+                            width="stretch",
+                            key=f"generic_col_roles_{col_map_nonce}",
+                            column_config={
+                                "Column": st.column_config.TextColumn("Column", disabled=True),
+                                "First Value": st.column_config.TextColumn("First Value", disabled=True),
+                                "Detected": st.column_config.TextColumn("Detected", disabled=True),
+                                "Role": st.column_config.SelectboxColumn("Role", options=["Analyte", "ISTD", "Ignore"]),
+                            },
+                        )
+                        cb1, cb2, _ = st.columns([1.4, 1.4, 2.5])
+                        if cb1.button(
+                            "Apply column mapping",
+                            type="primary",
+                            icon=":material/check:",
+                            key="btn_apply_col_map",
+                        ):
+                            new_analytes, new_istds = extract_generic_column_roles_from_df(edited_roles)
+                            st.session_state["sample_col"] = sel_sample_col
+                            st.session_state["type_col"] = None if sel_type_col in (None, "(None)") else sel_type_col
+                            st.session_state["level_col"] = None if sel_level_col in (None, "(None)") else sel_level_col
+                            st.session_state["dilution_col"] = None if sel_dil_col in (None, "(None)") else sel_dil_col
+                            st.session_state["comment_col"] = None if sel_cmt_col in (None, "(None)") else sel_cmt_col
+                            st.session_state["analyte_cols"] = new_analytes
+                            st.session_state["istd_cols"] = new_istds
+                            st.session_state["col_map_custom"] = True
+                            # Reset manual ISTD pairings so promoted/changed ISTDs auto-pair cleanly
+                            st.session_state["analyte_to_is"] = {}
+                            st.session_state["cal_editor_nonce"] = int(st.session_state.get("cal_editor_nonce", 0)) + 1
+                            st.session_state["method_editor_nonce"] = (
+                                int(st.session_state.get("method_editor_nonce", 0)) + 1
+                            )
+                            st.session_state["_pending_toast"] = (
+                                f"Mapped {len(new_analytes)} analyte(s) and {len(new_istds)} ISTD(s)."
+                            )
+                            st.rerun()
+                        if cb2.button(
+                            "Reset to auto-detect",
+                            icon=":material/restart_alt:",
+                            key="btn_reset_col_map",
+                        ):
+                            st.session_state["sample_col"] = None
+                            st.session_state["type_col"] = None
+                            st.session_state["level_col"] = None
+                            st.session_state["dilution_col"] = None
+                            st.session_state["comment_col"] = None
+                            st.session_state["analyte_cols"] = []
+                            st.session_state["istd_cols"] = []
+                            st.session_state["col_map_custom"] = False
+                            st.session_state["analyte_to_is"] = {}
+                            st.session_state["col_map_nonce"] = col_map_nonce + 1
+                            st.session_state["cal_editor_nonce"] = int(st.session_state.get("cal_editor_nonce", 0)) + 1
+                            st.session_state["method_editor_nonce"] = (
+                                int(st.session_state.get("method_editor_nonce", 0)) + 1
+                            )
+                            st.rerun()
 
             if batch is not None:
                 with st.expander("Detected analytes & ISTD mapping", expanded=True, icon=":material/science:"):

@@ -34,6 +34,10 @@ FIELD_HELP: Dict[str, str] = {
     "reset_home": "Close the current batch and return to the landing page.",
     "parser_mode": "Choose 'Agilent MassHunter' for native CPS Excel exports or 'Generic CSV/Excel' for Thermo/PerkinElmer/ICP-OES tables.",
     "header_row": "0-based header line index (0 = row 1). Increase to skip preamble metadata lines.",
+    "generic_column_mapping": (
+        "Auto-detected column assignments for generic CSV/Excel tables. Override any metadata column or assign each "
+        "signal column as Analyte, ISTD, or Ignore (e.g., promote unmarked Rh103/In115 columns to ISTD)."
+    ),
     "default_weighting": "Regression weighting applied to analytes without a per-analyte override.",
     "standard_mix": "Apply a multi-element certified stock solution preset (e.g., Merck Certipur VI) across standard levels.",
     "standard_mix_mode": "Nominal mode scales elements relative to the mix reference element (ug/L); Dilution mode divides stock (mg/L) by DF.",

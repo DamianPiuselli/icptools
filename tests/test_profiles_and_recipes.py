@@ -375,3 +375,33 @@ def test_run_recipe_calibration_concentrations_and_no_cal_file_script(tmp_path: 
             for cell in row:
                 val = str(cell or "")
                 assert not any(err in val for err in ["#VALUE!", "#REF!", "#DIV/0!", "#NAME?", "#N/A", "Err:"])
+
+
+def test_run_recipe_generic_column_mapping_roundtrip_and_codegen() -> None:
+    recipe = RunRecipe(
+        batch_name="GenericMapped",
+        parser_mode="generic",
+        delimiter=";",
+        decimal=",",
+        sample_col="Vial",
+        type_col="Class",
+        level_col="Lvl",
+        dilution_col="DF",
+        comment_col="Notes",
+        analyte_cols=["Cr", "Pb208"],
+        istd_cols=["Rh103"],
+    )
+    reloaded = RunRecipe.from_toml_text(recipe.to_toml())
+    assert reloaded.sample_col == "Vial"
+    assert reloaded.type_col == "Class"
+    assert reloaded.level_col == "Lvl"
+    assert reloaded.dilution_col == "DF"
+    assert reloaded.comment_col == "Notes"
+    assert reloaded.analyte_cols == ["Cr", "Pb208"]
+    assert reloaded.istd_cols == ["Rh103"]
+
+    script_src = reloaded.generate_python_script(counts_filename="raw.csv", cal_filename=None)
+    ast.parse(script_src)
+    assert "sample_col='Vial'" in script_src
+    assert "analyte_cols=['Cr', 'Pb208']" in script_src
+    assert "istd_cols=['Rh103']" in script_src

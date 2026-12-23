@@ -77,3 +77,8 @@ Roadmap for evolving **icptools** from a script-first ICP-MS/ICP-OES processing 
   - *Depends on:* PR 2.1, PR 3.2
   - *Scope:* Spec in `docs/specs/PR_5_1_calibration_setup_and_lab_profile.md`; extend `LabProfile` with `analyte_weightings`, `high_analytes`/`low_analytes`/`high_units`/`low_units`, reusable `calibration_table`, 4-tier `apply_calibration_table()` inference, `apply_to_batch()`, and `from_batch()`; extend `RunRecipe` with `SampleOverride.level` and `calibration_concentrations` for full calibration reproducibility without `CAL.xlsx`; upgrade workbench to 7 tabs with dedicated `Calibration setup` Analyte × Standard matrix, bulk Analyte Method Table, and first-run `LabProfile.toml` export.
   - *Acceptance:* Round-trip `LabProfile` and `RunRecipe` replay (including `cal_filename=None` generated scripts) match imperative processing; all 3 demos render all 7 tabs cleanly; `make check` and `make build-wasm` pass.
+
+- [x] **PR 5.2 — Generic CSV/Excel Column Mapping & ISTD Role Editor in Tab 0** (`feat/generic-column-mapping`)
+  - *Depends on:* PR 1.3, PR 5.1
+  - *Scope:* Add `infer_generic_column_mapping()`, bare-element numeric detection, gas-mode-first ISTD pairing, and explicit role overrides (`Analyte`/`ISTD`/`Ignore`) in `parsers/generic.py`; persist `[recipe.columns]` in `RunRecipe` and generated `process_run.py`; expose metadata dropdowns and editable column-role table directly in Tab 0 when `parser_mode == "generic"`.
+  - *Acceptance:* Unmarked ISTDs can be promoted (and false-tagged ISTDs demoted) directly in Tab 0; all tests, strict `mypy`, and WASM build pass.

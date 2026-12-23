@@ -89,3 +89,13 @@ def test_tab2_calibration_setup_and_tab6_exports() -> None:
     assert len(recipe_blocks) == 1
     assert "[calibration.concentrations." in recipe_blocks[0]
     assert len(at.get("download_button")) == 5
+
+
+@pytest.mark.slow
+def test_tab0_generic_column_mapping_editor_renders() -> None:
+    at = AppTest.from_file(APP_PATH, default_timeout=30)
+    at.run()
+    at.button(key="hero_demo_mixed").click().run()
+    assert not at.exception
+    btn_keys = {b.key for b in at.button if b.key}
+    assert {"btn_apply_col_map", "btn_reset_col_map"} <= btn_keys

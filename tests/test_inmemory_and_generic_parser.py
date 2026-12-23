@@ -21,6 +21,7 @@ from icptools import (
     export_multidilution_bytes,
     export_multidilution_report,
     export_split_dilution_bytes,
+    infer_generic_column_mapping,
     list_excel_sheets,
     parse_agilent_calibration,
     parse_agilent_counts,
@@ -212,3 +213,51 @@ def test_inmemory_excel_bytes_and_multidilution_qc_sheet(tmp_path: Path) -> None
     apply_calibration_table(env_b, parse_agilent_calibration(ENV_CAL.read_bytes()))
     Processor(env_b, weighting="blank_offset").process()
     assert len(env_b.samples) > 0
+
+
+def test_generic_infer_bare_elements_explicit_roles_and_gas_mode_istd() -> None:
+    df = pd.DataFrame(
+        {
+            "Vial": ["BLK", "STD1", "UNK1"],
+            "Class": ["Blank", "Std", "Sample"],
+            "Notes": ["a", "b", "c"],
+            "Cr": [100.0, 5000.0, 1200.0],
+            "Rh103": [50000.0, 49500.0, 49000.0],
+            "56 Fe [He]": [200.0, 10000.0, 3000.0],
+            "45 Sc (ISTD) [No Gas]": [48000.0, 48000.0, 48000.0],
+            "72 Ge (ISTD) [He]": [52000.0, 52000.0, 52000.0],
+            "In": ["text_only", "not_numeric", "skip_me"],
+        }
+    )
+
+    inferred = infer_generic_column_mapping(df)
+    assert inferred["sample_col"] is None  # 'Vial' is not in default synonyms
+    assert "Cr" in inferred["analyte_cols"]
+    assert "Rh103" in inferred["analyte_cols"]  # unmarked ISTD defaults to Analyte
+    assert "In" not in inferred["analyte_cols"]  # non-numeric bare symbol skipped
+    assert "45 Sc (ISTD) [No Gas]" in inferred["istd_cols"]
+    assert "72 Ge (ISTD) [He]" in inferred["istd_cols"]
+
+    # Explicit overrides: map Vial/Class, promote Rh103 to ISTD, verify gas-mode pairing for Fe56 [He]
+    batch = parse_generic_counts(
+        df,
+        sample_col="Vial",
+        type_col="Class",
+        analyte_cols=["Cr", "56 Fe [He]"],
+        istd_cols=["Rh103", "45 Sc (ISTD) [No Gas]", "72 Ge (ISTD) [He]"],
+    )
+    assert batch.get_sample("BLK").sample_type == SampleType.BLANK
+    assert batch.get_sample("STD1").sample_type == SampleType.STANDARD
+    assert batch.analytes["Rh103"].is_internal_standard is True
+    assert batch.analyte_to_is["Fe56"] == "Ge72"  # same gas_mode [He] beats closer mass [No Gas]
+    assert "In" not in batch.analytes
+
+    # Explicit demotion of an "(ISTD)"-tagged header to Analyte must be honored
+    batch_demote = parse_generic_counts(
+        df,
+        sample_col="Vial",
+        analyte_cols=["45 Sc (ISTD) [No Gas]"],
+        istd_cols=["Rh103"],
+    )
+    assert batch_demote.analytes["Sc45"].is_internal_standard is False
+    assert batch_demote.analytes["Rh103"].is_internal_standard is True

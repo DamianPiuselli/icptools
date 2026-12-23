@@ -52,6 +52,13 @@ class RunRecipe:
     header_row: int = 0
     delimiter: Optional[str] = None
     decimal: str = "."
+    sample_col: Optional[str] = None
+    type_col: Optional[str] = None
+    level_col: Optional[str] = None
+    dilution_col: Optional[str] = None
+    comment_col: Optional[str] = None
+    analyte_cols: List[str] = field(default_factory=list)
+    istd_cols: List[str] = field(default_factory=list)
     report_title: str = ""
     notes: str = ""
 
@@ -121,6 +128,33 @@ class RunRecipe:
             lines.append(f"report_title = {_toml_val(self.report_title)}")
         if self.notes:
             lines.append(f"notes = {_toml_val(self.notes)}")
+
+        if any(
+            (
+                self.sample_col,
+                self.type_col,
+                self.level_col,
+                self.dilution_col,
+                self.comment_col,
+                self.analyte_cols,
+                self.istd_cols,
+            )
+        ):
+            lines.extend(["", "[recipe.columns]"])
+            if self.sample_col is not None:
+                lines.append(f"sample_col = {_toml_val(self.sample_col)}")
+            if self.type_col is not None:
+                lines.append(f"type_col = {_toml_val(self.type_col)}")
+            if self.level_col is not None:
+                lines.append(f"level_col = {_toml_val(self.level_col)}")
+            if self.dilution_col is not None:
+                lines.append(f"dilution_col = {_toml_val(self.dilution_col)}")
+            if self.comment_col is not None:
+                lines.append(f"comment_col = {_toml_val(self.comment_col)}")
+            if self.analyte_cols:
+                lines.append(f"analyte_cols = {_toml_val(list(self.analyte_cols))}")
+            if self.istd_cols:
+                lines.append(f"istd_cols = {_toml_val(list(self.istd_cols))}")
 
         lines.extend(["", "[exclusions]"])
         lines.append(f"excluded_samples = {_toml_val(list(self.excluded_samples))}")
@@ -221,6 +255,7 @@ class RunRecipe:
             raise ValueError(f"Recipe '{source_name}' must parse into a TOML table.")
 
         rec = raw.get("recipe", {})
+        rec_cols = rec.get("columns", {}) if isinstance(rec.get("columns"), dict) else {}
         exc = raw.get("exclusions", {})
         cal = raw.get("calibration", {})
         loqs_raw = raw.get("instrument_loqs", {})
@@ -280,6 +315,13 @@ class RunRecipe:
             header_row=int(rec.get("header_row", 0)),
             delimiter=str(rec["delimiter"]) if rec.get("delimiter") is not None else None,
             decimal=str(rec.get("decimal", ".")),
+            sample_col=str(rec_cols["sample_col"]) if rec_cols.get("sample_col") is not None else None,
+            type_col=str(rec_cols["type_col"]) if rec_cols.get("type_col") is not None else None,
+            level_col=str(rec_cols["level_col"]) if rec_cols.get("level_col") is not None else None,
+            dilution_col=str(rec_cols["dilution_col"]) if rec_cols.get("dilution_col") is not None else None,
+            comment_col=str(rec_cols["comment_col"]) if rec_cols.get("comment_col") is not None else None,
+            analyte_cols=[str(c) for c in rec_cols.get("analyte_cols", [])],
+            istd_cols=[str(c) for c in rec_cols.get("istd_cols", [])],
             report_title=str(rec.get("report_title", "")),
             notes=str(rec.get("notes", "")),
             excluded_samples=[str(s) for s in exc.get("excluded_samples", [])],
@@ -476,10 +518,26 @@ class RunRecipe:
         recipe_toml = self.to_toml()
         load_lines: List[str] = []
         if self.parser_mode == "generic":
+            extra_args: List[str] = []
+            if self.sample_col is not None:
+                extra_args.append(f"sample_col={self.sample_col!r}")
+            if self.type_col is not None:
+                extra_args.append(f"type_col={self.type_col!r}")
+            if self.level_col is not None:
+                extra_args.append(f"level_col={self.level_col!r}")
+            if self.dilution_col is not None:
+                extra_args.append(f"dilution_col={self.dilution_col!r}")
+            if self.comment_col is not None:
+                extra_args.append(f"comment_col={self.comment_col!r}")
+            if self.analyte_cols:
+                extra_args.append(f"analyte_cols={self.analyte_cols!r}")
+            if self.istd_cols:
+                extra_args.append(f"istd_cols={self.istd_cols!r}")
+            extra_str = (", " + ", ".join(extra_args)) if extra_args else ""
             load_lines.append(
                 f"batch = parse_generic_counts(DATA_DIR / {json.dumps(counts_filename)}, "
                 f"sheet_name={self.counts_sheet!r}, header_row={self.header_row}, "
-                f"delimiter={self.delimiter!r}, decimal={self.decimal!r})"
+                f"delimiter={self.delimiter!r}, decimal={self.decimal!r}{extra_str})"
             )
         else:
             load_lines.append(

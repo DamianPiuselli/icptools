@@ -8,7 +8,7 @@ import io
 import re
 import warnings
 from pathlib import Path
-from typing import BinaryIO, Dict, List, Optional, Tuple, Union
+from typing import Any, BinaryIO, Dict, List, Optional, Tuple, Union
 
 import pandas as pd
 
@@ -242,10 +242,32 @@ def read_raw_table(
     return pd.read_csv(io.BytesIO(data), sep=sep, header=header_row, decimal=decimal, engine="python")
 
 
-def _parse_generic_analyte_header(col_str: str) -> Optional[Tuple[str, str, int, bool, Optional[str]]]:
+def _column_has_numeric_data(series: pd.Series, decimal: str = ".") -> bool:
+    """Returns True if ``series`` contains at least one parseable numeric value."""
+    for val in series.dropna().head(25):
+        try:
+            if isinstance(val, str):
+                txt = val.strip()
+                if not txt:
+                    continue
+                float(txt.replace(",", ".") if decimal == "," else txt)
+            else:
+                float(val)
+            return True
+        except (ValueError, TypeError):
+            continue
+    return False
+
+
+def _parse_generic_analyte_header(
+    col_str: str,
+    *,
+    allow_bare_element: bool = False,
+) -> Optional[Tuple[str, str, int, bool, Optional[str]]]:
     """
     Parses generic ICP-MS isotope headers ('52 Cr [He]', 'Cr52', '208Pb', 'Pb 208', 'Rh103 (ISTD)')
-    and ICP-OES wavelength headers ('Fe 238.204', 'Ca 317.933 nm').
+    and ICP-OES wavelength headers ('Fe 238.204', 'Ca 317.933 nm'). When ``allow_bare_element=True``,
+    also accepts bare periodic-table symbols ('Cr', 'Fe', 'Rh (ISTD)').
     Returns (name, element, mass, is_istd, gas_mode) or None.
     """
     raw = str(col_str).strip()
@@ -283,7 +305,52 @@ def _parse_generic_analyte_header(col_str: str) -> Optional[Tuple[str, str, int,
         if elem in _ELEMENT_SYMBOLS and 1 <= mass <= 260:
             return f"{elem}{mass}", elem, mass, is_istd, gas_mode
 
+    # 4. Bare element symbol (only when caller confirms numeric column data or explicit role override)
+    if allow_bare_element and re.match(r"^[A-Za-z]{1,2}$", cleaned):
+        elem = cleaned.capitalize()
+        if elem in _ELEMENT_SYMBOLS:
+            return elem, elem, 0, is_istd, gas_mode
+
     return None
+
+
+def infer_generic_column_mapping(df: pd.DataFrame, *, decimal: str = ".") -> Dict[str, Any]:
+    """
+    Infers metadata columns, analyte columns, and internal standard columns from a raw DataFrame.
+    Bare element symbols (e.g., ``Cr``, ``Rh``) are matched only when column values are numeric.
+    """
+    cols = [str(c) for c in df.columns]
+    sample_col = _match_column(cols, _SAMPLE_COL_SYNONYMS)
+    type_col = _match_column(cols, _TYPE_COL_SYNONYMS)
+    level_col = _match_column(cols, _LEVEL_COL_SYNONYMS)
+    dilution_col = _match_column(cols, _DILUTION_COL_SYNONYMS)
+    comment_col = _match_column(cols, _COMMENT_COL_SYNONYMS)
+
+    meta_used = {c for c in (sample_col, type_col, level_col, dilution_col, comment_col) if c is not None}
+    analyte_cols: List[str] = []
+    istd_cols: List[str] = []
+    for col_name in cols:
+        if col_name in meta_used:
+            continue
+        series = df[col_name]
+        has_num = _column_has_numeric_data(series, decimal=decimal)
+        parsed = _parse_generic_analyte_header(col_name, allow_bare_element=has_num)
+        if parsed is None:
+            continue
+        if parsed[3]:
+            istd_cols.append(col_name)
+        else:
+            analyte_cols.append(col_name)
+
+    return {
+        "sample_col": sample_col,
+        "type_col": type_col,
+        "level_col": level_col,
+        "dilution_col": dilution_col,
+        "comment_col": comment_col,
+        "analyte_cols": analyte_cols,
+        "istd_cols": istd_cols,
+    }
 
 
 def _match_column(columns: List[str], synonyms: Tuple[str, ...]) -> Optional[str]:
@@ -381,11 +448,12 @@ def parse_generic_counts(
     if analyte_cols is not None or istd_cols is not None:
         explicit_analytes = list(analyte_cols or [])
         explicit_istds = set(istd_cols or [])
-        for col_name in list(explicit_analytes) + [c for c in explicit_istds if c not in explicit_analytes]:
+        ordered_cols = explicit_analytes + [c for c in (istd_cols or []) if c not in explicit_analytes]
+        for col_name in ordered_cols:
             if col_name not in df.columns:
                 continue
-            parsed = _parse_generic_analyte_header(col_name)
-            is_is = col_name in explicit_istds or (parsed[3] if parsed else False)
+            parsed = _parse_generic_analyte_header(col_name, allow_bare_element=True)
+            is_is = col_name in explicit_istds
             if parsed:
                 name, elem, mass, _, gas = parsed
             else:
@@ -396,7 +464,8 @@ def parse_generic_counts(
         for col_name in cols:
             if col_name in meta_used:
                 continue
-            parsed = _parse_generic_analyte_header(col_name)
+            has_num = _column_has_numeric_data(df[col_name], decimal=decimal)
+            parsed = _parse_generic_analyte_header(col_name, allow_bare_element=has_num)
             if parsed:
                 name, elem, mass, is_is, gas = parsed
                 parsed_cols.append((col_name, name, elem, mass, is_is, gas))
@@ -433,7 +502,7 @@ def parse_generic_counts(
         else:
             quant_analytes.append(analyte)
 
-    # Pair internal standards
+    # Pair internal standards (prefer same gas_mode first, then nearest mass, then first ISTD)
     for analyte in quant_analytes:
         if is_mapping:
             target = is_mapping.get(analyte.name) or is_mapping.get(analyte.element)
@@ -441,13 +510,19 @@ def parse_generic_counts(
                 batch.analyte_to_is[analyte.name] = target
                 continue
         if istd_analytes:
+            same_gas = (
+                [i for i in istd_analytes if i.gas_mode and i.gas_mode.lower() == analyte.gas_mode.lower()]
+                if analyte.gas_mode
+                else []
+            )
+            candidates = same_gas if same_gas else istd_analytes
             if analyte.mass > 0:
-                mass_istds = [i for i in istd_analytes if i.mass > 0]
+                mass_istds = [i for i in candidates if i.mass > 0]
                 if mass_istds:
                     nearest = min(mass_istds, key=lambda a: abs(a.mass - analyte.mass))
                     batch.analyte_to_is[analyte.name] = nearest.name
                     continue
-            batch.analyte_to_is[analyte.name] = istd_analytes[0].name
+            batch.analyte_to_is[analyte.name] = candidates[0].name
 
     # Build Sample rows
     seen_ids: set[str] = set()
