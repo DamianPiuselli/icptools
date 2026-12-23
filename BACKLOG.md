@@ -50,7 +50,7 @@ Roadmap for evolving **icptools** from a script-first ICP-MS/ICP-OES processing 
 
 ## Phase 3: Interactive Browser Workbench (`icptools-app`, English UI)
 
-- [ ] **PR 3.1 — Pure-Python Workbench Helpers & Guidance** (`feat/app-helpers-and-guidance`)
+- [x] **PR 3.1 — Pure-Python Workbench Helpers & Guidance** (`feat/app-helpers-and-guidance`)
   - *Depends on:* PR 2.1, PR 2.2
   - *Scope:* Spec in `docs/specs/`; implement `src/icptools/app/helpers.py` (zero `streamlit` dependency, strict `mypy`: in-memory loaders, ICP-MS action cues, Plotly diagnostic figures, 3 built-in demo batches — Split-Dilution Environmental Water, Digested Soils with Moisture & MBLK, Mixed-Matrix with StandardMix & QA/QC) and `src/icptools/app/guidance.py` (tooltips, glossary, guardrails, pre-export ISO 17025 checklist).
   - *Acceptance:* Unit tests cover all helpers, cues, demos, and export byte streams; `make check` passes.
