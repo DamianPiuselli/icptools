@@ -55,7 +55,7 @@ Roadmap for evolving **icptools** from a script-first ICP-MS/ICP-OES processing 
   - *Scope:* Spec in `docs/specs/`; implement `src/icptools/app/helpers.py` (zero `streamlit` dependency, strict `mypy`: in-memory loaders, ICP-MS action cues, Plotly diagnostic figures, 3 built-in demo batches — Split-Dilution Environmental Water, Digested Soils with Moisture & MBLK, Mixed-Matrix with StandardMix & QA/QC) and `src/icptools/app/guidance.py` (tooltips, glossary, guardrails, pre-export ISO 17025 checklist).
   - *Acceptance:* Unit tests cover all helpers, cues, demos, and export byte streams; `make check` passes.
 
-- [ ] **PR 3.2 — 6-Tab Streamlit Workbench & `AppTest` Smoke Suite** (`feat/streamlit-workbench`)
+- [x] **PR 3.2 — 6-Tab Streamlit Workbench & `AppTest` Smoke Suite** (`feat/streamlit-workbench`)
   - *Depends on:* PR 3.1
   - *Scope:* Add optional `[project.optional-dependencies].app` (`streamlit`, `plotly`, `jinja2`, `pillow`) and `icptools-app` CLI entry point; build `src/icptools/app/streamlit_app.py`, `cli.py`, and `.streamlit/config.toml` (Cobalt/Navy Light/Dark theme) with landing page, persistent context strip, and 6 lazy tabs (0. Method & Import, 1. Samples/Prep & Triage, 2. Calibration & ISTD, 3. QA/QC & Diagnostics, 4. Results/LoQ & Multi-Dilution, 5. Export & Recipe); add `tests/test_app_smoke.py`.
   - *Acceptance:* `AppTest` smoke suite loads landing page, all 3 demos, all 6 tabs, and Excel/HTML/TOML/`process_run.py` downloads with zero exceptions; `make check` passes.

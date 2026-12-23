@@ -1,4 +1,4 @@
-.PHONY: check lint typecheck test format examples
+.PHONY: check lint typecheck test format examples app build-wasm
 
 format:
 	uv run ruff format .
@@ -16,5 +16,11 @@ test:
 
 examples:
 	uv run pytest tests/golden
+
+app:
+	uv run --extra app icptools-app
+
+build-wasm:
+	uv run python scripts/build_wasm_site.py --output-dir _site
 
 check: lint typecheck test
