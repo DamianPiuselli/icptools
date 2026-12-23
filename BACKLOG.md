@@ -41,7 +41,7 @@ Roadmap for evolving **icptools** from a script-first ICP-MS/ICP-OES processing 
   - *Scope:* Spec in `docs/specs/`; implement `src/icptools/profiles/` (strict `mypy`) with TOML `LabProfile` (lab name/logo, `StandardMix` presets such as Merck Certipur VI, preferred ISTD mappings, default LoQs, QA/QC limits) and deterministic `RunRecipe` (`to_toml`, `from_toml_text`, `apply_to_batch`, `from_batch`); add a generator emitting co-locatable `process_run.py` scripts matching `AGENTS.md`.
   - *Acceptance:* Round-trip `RunRecipe` replay matches imperative processing to `1e-12`; `make check` passes.
 
-- [ ] **PR 2.2 — Standalone Interactive HTML Report (`Plotly` + `Jinja2`)** (`feat/html-reporting`)
+- [x] **PR 2.2 — Standalone Interactive HTML Report (`Plotly` + `Jinja2`)** (`feat/html-reporting`)
   - *Depends on:* PR 1.1, PR 1.2
   - *Scope:* Spec in `docs/specs/`; add `src/icptools/reporting_html.py` and Jinja2 templates using the Cobalt/Navy Light/Dark design system (online & offline Plotly bundle modes); include run KPIs, `< LoQ` client table, calibration curves & `%RE` residuals, ISTD recovery vs. injection order, QA/QC dashboard, and diagnostics alerts.
   - *Acceptance:* Offline/online HTML renders cleanly with valid self-contained markup; `make check` passes.

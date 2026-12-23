@@ -49,6 +49,14 @@ from .reporting import (
     get_calibration_summary,
     get_results_dataframe,
 )
+from .reporting_html import (
+    build_calibration_figure,
+    build_istd_stability_figure,
+    build_qc_summary_figure,
+    export_html_report,
+    export_html_report_bytes,
+    render_html_report,
+)
 
 __all__ = [
     "Batch",
@@ -66,6 +74,12 @@ __all__ = [
     "get_calibration_summary",
     "export_excel_formula_report",
     "export_excel_formula_bytes",
+    "build_calibration_figure",
+    "build_istd_stability_figure",
+    "build_qc_summary_figure",
+    "render_html_report",
+    "export_html_report",
+    "export_html_report_bytes",
     "generate_split_dilution_report",
     "export_split_dilution_report",
     "export_split_dilution_bytes",

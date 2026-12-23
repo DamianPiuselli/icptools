@@ -1,0 +1,545 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="light">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>{{ report_title }} — icptools Report</title>
+    {% if plotly_js_inline %}
+    <script>{{ plotly_js_inline | safe }}</script>
+    {% else %}
+    <script src="https://cdn.plot.ly/plotly-2.35.2.min.js"></script>
+    {% endif %}
+    <style>
+        {% if not plotly_js_inline %}
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap');
+        {% endif %}
+
+        :root,
+        [data-theme="light"] {
+            --primary: #1D4ED8;
+            --primary-soft: #EFF6FF;
+            --primary-border: #BFDBFE;
+            --bg: #F8FAFC;
+            --surface: #FFFFFF;
+            --surface-alt: #F1F5F9;
+            --text: #0F172A;
+            --text-muted: #475569;
+            --border: #CBD5E1;
+            --border-subtle: #E2E8F0;
+            --success: #059669;
+            --success-bg: #ECFDF5;
+            --success-text: #065F46;
+            --warning: #D97706;
+            --warning-bg: #FFFBEB;
+            --warning-text: #92400E;
+            --danger: #DC2626;
+            --danger-bg: #FEF2F2;
+            --danger-text: #991B1B;
+            --neutral-bg: #F1F5F9;
+            --neutral-text: #475569;
+            --header-bg: linear-gradient(135deg, #0F172A 0%, #1E293B 60%, #172554 100%);
+            --nav-bg: rgba(255, 255, 255, 0.92);
+            --table-head-bg: #F1F5F9;
+            --table-hover-bg: #F8FAFC;
+            --shadow: 0 2px 6px -1px rgba(15, 23, 42, 0.08), 0 1px 3px -1px rgba(15, 23, 42, 0.05);
+        }
+
+        [data-theme="dark"] {
+            --primary: #3B82F6;
+            --primary-soft: rgba(59, 130, 246, 0.16);
+            --primary-border: rgba(96, 165, 250, 0.35);
+            --bg: #0F172A;
+            --surface: #1E293B;
+            --surface-alt: #0B1120;
+            --text: #F1F5F9;
+            --text-muted: #94A3B8;
+            --border: #334155;
+            --border-subtle: #293548;
+            --success: #34D399;
+            --success-bg: rgba(16, 185, 129, 0.16);
+            --success-text: #6EE7B7;
+            --warning: #FBBF24;
+            --warning-bg: rgba(245, 158, 11, 0.14);
+            --warning-text: #FCD34D;
+            --danger: #F87171;
+            --danger-bg: rgba(239, 68, 68, 0.16);
+            --danger-text: #FCA5A5;
+            --neutral-bg: #334155;
+            --neutral-text: #CBD5E1;
+            --header-bg: linear-gradient(135deg, #020617 0%, #0F172A 60%, #172554 100%);
+            --nav-bg: rgba(15, 23, 42, 0.92);
+            --table-head-bg: #0F172A;
+            --table-hover-bg: rgba(148, 163, 184, 0.07);
+            --shadow: 0 2px 8px -1px rgba(0, 0, 0, 0.35);
+        }
+
+        *, *::before, *::after { box-sizing: border-box; }
+        html { scroll-behavior: smooth; }
+        body {
+            font-family: 'Inter', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+            font-size: 14px;
+            line-height: 1.55;
+            color: var(--text);
+            background-color: var(--bg);
+            margin: 0;
+            padding: 0 0 48px 0;
+        }
+        .report-nav {
+            position: sticky;
+            top: 0;
+            z-index: 50;
+            background: var(--nav-bg);
+            backdrop-filter: blur(10px);
+            border-bottom: 1px solid var(--border-subtle);
+            padding: 10px 24px;
+        }
+        .report-nav-inner {
+            max-width: 1360px;
+            margin: 0 auto;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 12px;
+            flex-wrap: wrap;
+        }
+        .nav-links { display: flex; gap: 6px; flex-wrap: wrap; }
+        .nav-link {
+            color: var(--text-muted);
+            text-decoration: none;
+            font-size: 0.85rem;
+            font-weight: 500;
+            padding: 5px 10px;
+            border-radius: 6px;
+        }
+        .nav-link:hover { background-color: var(--primary-soft); color: var(--primary); }
+        .theme-btn {
+            border: 1px solid var(--border);
+            background: var(--surface);
+            color: var(--text);
+            border-radius: 6px;
+            padding: 5px 12px;
+            font-size: 0.82rem;
+            font-weight: 600;
+            cursor: pointer;
+        }
+        .container { max-width: 1360px; margin: 0 auto; padding: 20px 24px 0 24px; }
+        .hero {
+            background: var(--header-bg);
+            color: #F8FAFC;
+            border-radius: 14px;
+            padding: 26px 30px;
+            box-shadow: var(--shadow);
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 20px;
+            flex-wrap: wrap;
+            margin-bottom: 20px;
+        }
+        .hero-brand { display: flex; align-items: center; gap: 18px; }
+        .hero-logo {
+            max-height: 62px;
+            max-width: 180px;
+            background: #FFFFFF;
+            padding: 6px 10px;
+            border-radius: 8px;
+        }
+        .hero-eyebrow {
+            font-size: 0.72rem;
+            font-weight: 600;
+            letter-spacing: 0.08em;
+            text-transform: uppercase;
+            color: #93C5FD;
+            margin-bottom: 4px;
+        }
+        .hero h1 { margin: 0; font-size: 1.55rem; font-weight: 700; }
+        .hero-meta { margin-top: 6px; font-size: 0.86rem; color: #CBD5E1; }
+        .notes-box {
+            background: var(--primary-soft);
+            border: 1px solid var(--primary-border);
+            border-radius: 10px;
+            padding: 12px 16px;
+            margin-bottom: 20px;
+            font-size: 0.9rem;
+        }
+        .kpi-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+            gap: 14px;
+            margin-bottom: 24px;
+        }
+        .kpi-card {
+            background: var(--surface);
+            border: 1px solid var(--border-subtle);
+            border-radius: 12px;
+            padding: 16px 18px;
+            box-shadow: var(--shadow);
+        }
+        .kpi-label {
+            font-size: 0.76rem;
+            font-weight: 600;
+            text-transform: uppercase;
+            letter-spacing: 0.05em;
+            color: var(--text-muted);
+        }
+        .kpi-value { font-size: 1.5rem; font-weight: 700; margin-top: 4px; }
+        .kpi-sub { font-size: 0.78rem; color: var(--text-muted); margin-top: 2px; }
+        section.card {
+            background: var(--surface);
+            border: 1px solid var(--border-subtle);
+            border-radius: 12px;
+            padding: 20px 22px;
+            margin-bottom: 22px;
+            box-shadow: var(--shadow);
+        }
+        section.card h2 {
+            margin: 0 0 14px 0;
+            font-size: 1.15rem;
+            font-weight: 700;
+            color: var(--text);
+            border-bottom: 1px solid var(--border-subtle);
+            padding-bottom: 8px;
+        }
+        .table-wrap { overflow-x: auto; }
+        table {
+            width: 100%;
+            border-collapse: collapse;
+            font-size: 0.86rem;
+        }
+        th, td {
+            padding: 8px 10px;
+            border-bottom: 1px solid var(--border-subtle);
+            text-align: left;
+            white-space: nowrap;
+        }
+        th {
+            background: var(--table-head-bg);
+            color: var(--text);
+            font-weight: 600;
+            font-size: 0.8rem;
+            text-transform: uppercase;
+            letter-spacing: 0.03em;
+        }
+        tr:hover td { background: var(--table-hover-bg); }
+        td.num, th.num { text-align: right; font-family: 'JetBrains Mono', monospace; font-size: 0.82rem; }
+        .badge {
+            display: inline-block;
+            padding: 2px 8px;
+            border-radius: 999px;
+            font-size: 0.74rem;
+            font-weight: 600;
+            font-family: 'JetBrains Mono', monospace;
+        }
+        .badge-pass { background: var(--success-bg); color: var(--success-text); }
+        .badge-fail, .badge-error { background: var(--danger-bg); color: var(--danger-text); }
+        .badge-warn { background: var(--warning-bg); color: var(--warning-text); }
+        .badge-neutral, .badge-info { background: var(--neutral-bg); color: var(--neutral-text); }
+        .cal-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(460px, 1fr));
+            gap: 16px;
+            margin-top: 16px;
+        }
+        .plot-box {
+            border: 1px solid var(--border-subtle);
+            border-radius: 10px;
+            padding: 10px;
+            background: var(--surface);
+        }
+        footer {
+            text-align: center;
+            color: var(--text-muted);
+            font-size: 0.8rem;
+            margin-top: 24px;
+        }
+        @media (max-width: 640px) {
+            .cal-grid { grid-template-columns: 1fr; }
+        }
+    </style>
+</head>
+<body>
+    <nav class="report-nav">
+        <div class="report-nav-inner">
+            <div class="nav-links">
+                <a class="nav-link" href="#overview">Overview</a>
+                <a class="nav-link" href="#results">Client Results</a>
+                <a class="nav-link" href="#calibration">Calibration</a>
+                <a class="nav-link" href="#istd">ISTD Stability</a>
+                <a class="nav-link" href="#qaqc">QA/QC</a>
+                <a class="nav-link" href="#diagnostics">Diagnostics</a>
+            </div>
+            <button class="theme-btn" id="themeToggle" type="button" onclick="toggleTheme()">Dark Mode</button>
+        </div>
+    </nav>
+
+    <main class="container" id="overview">
+        <header class="hero">
+            <div class="hero-brand">
+                {% if logo_data_uri %}
+                <img class="hero-logo" src="{{ logo_data_uri }}" alt="{{ lab_name }} logo">
+                {% endif %}
+                <div>
+                    <div class="hero-eyebrow">{{ lab_name }} · ISO/IEC 17025 Companion Report</div>
+                    <h1>{{ report_title }}</h1>
+                    <div class="hero-meta">
+                        Batch: <strong>{{ batch_name }}</strong> ·
+                        Weighting: <strong>{{ default_weighting }}</strong> ·
+                        Generated: {{ generated_at }}
+                    </div>
+                </div>
+            </div>
+        </header>
+
+        {% if notes %}
+        <div class="notes-box">
+            <strong>Analyst Audit Notes:</strong> {{ notes }}
+        </div>
+        {% endif %}
+
+        <div class="kpi-grid">
+            <div class="kpi-card">
+                <div class="kpi-label">Active Samples</div>
+                <div class="kpi-value">{{ kpis.active_samples }}</div>
+                <div class="kpi-sub">{{ kpis.excluded_samples }} excluded</div>
+            </div>
+            <div class="kpi-card">
+                <div class="kpi-label">Quantified Analytes</div>
+                <div class="kpi-value">{{ kpis.n_analytes }}</div>
+                <div class="kpi-sub">Units: {{ unit_label }}</div>
+            </div>
+            <div class="kpi-card">
+                <div class="kpi-label">Calibration R² Pass</div>
+                <div class="kpi-value">{{ kpis.cal_pass }}/{{ kpis.n_analytes }}</div>
+                <div class="kpi-sub">Threshold R² ≥ 0.995</div>
+            </div>
+            <div class="kpi-card">
+                <div class="kpi-label">QA/QC Pass Rate</div>
+                <div class="kpi-value">{{ kpis.qc_pass_rate }}</div>
+                <div class="kpi-sub">{{ kpis.qc_pass }}/{{ kpis.qc_total }} checks passed</div>
+            </div>
+            <div class="kpi-card">
+                <div class="kpi-label">Diagnostic Alerts</div>
+                <div class="kpi-value">{{ kpis.n_alerts }}</div>
+                <div class="kpi-sub">{{ kpis.n_errors }} error(s) · {{ kpis.n_warnings }} warning(s)</div>
+            </div>
+        </div>
+
+        <section class="card" id="results">
+            <h2>1. Client Results ({{ unit_label }})</h2>
+            {% if client_rows %}
+            <div class="table-wrap">
+                <table>
+                    <thead>
+                        <tr>
+                            <th>Sample</th>
+                            <th>Matrix</th>
+                            <th class="num">DF</th>
+                            {% for a in target_analytes %}
+                            <th class="num">{{ a }}</th>
+                            {% endfor %}
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% for row in client_rows %}
+                        <tr>
+                            <td><strong>{{ row.label }}</strong></td>
+                            <td>{{ row.matrix }}</td>
+                            <td class="num">{{ "%.1f"|format(row.df) }}</td>
+                            {% for cell in row.cells %}
+                            <td class="num">
+                                {% if cell.below_loq %}
+                                <span class="badge badge-neutral">{{ cell.display }}</span>
+                                {% elif cell.over_range %}
+                                <span class="badge badge-warn" title="Exceeds highest calibration standard">{{ cell.display }} ▲</span>
+                                {% else %}
+                                {{ cell.display }}
+                                {% endif %}
+                            </td>
+                            {% endfor %}
+                        </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+            {% else %}
+            <p>No active unknown client samples available.</p>
+            {% endif %}
+        </section>
+
+        <section class="card" id="calibration">
+            <h2>2. Calibration Summary &amp; Residuals</h2>
+            {% if cal_rows %}
+            <div class="table-wrap">
+                <table>
+                    <thead>
+                        <tr>
+                            <th>Analyte</th>
+                            <th>Weighting</th>
+                            <th class="num">N</th>
+                            <th class="num">Slope</th>
+                            <th class="num">Intercept</th>
+                            <th class="num">R²</th>
+                            <th class="num">Max Std (µg/L)</th>
+                            <th class="num">BEC (µg/L)</th>
+                            <th class="num">Max |%RE|</th>
+                            <th>Status</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% for c in cal_rows %}
+                        <tr>
+                            <td><strong>{{ c.analyte }}</strong></td>
+                            <td>{{ c.weighting }}</td>
+                            <td class="num">{{ c.n_points }}</td>
+                            <td class="num">{{ c.slope }}</td>
+                            <td class="num">{{ c.intercept }}</td>
+                            <td class="num">{{ c.r2 }}</td>
+                            <td class="num">{{ c.max_std }}</td>
+                            <td class="num">{{ c.bec }}</td>
+                            <td class="num">{{ c.max_re }}</td>
+                            <td>
+                                {% if c.passed %}
+                                <span class="badge badge-pass">PASS</span>
+                                {% else %}
+                                <span class="badge badge-fail">REVIEW</span>
+                                {% endif %}
+                            </td>
+                        </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+            <div class="cal-grid">
+                {% for plot_html in cal_plots %}
+                <div class="plot-box">{{ plot_html | safe }}</div>
+                {% endfor %}
+            </div>
+            {% else %}
+            <p>No calibration models fitted.</p>
+            {% endif %}
+        </section>
+
+        <section class="card" id="istd">
+            <h2>3. Internal Standard Stability</h2>
+            <div class="plot-box">{{ istd_plot | safe }}</div>
+        </section>
+
+        <section class="card" id="qaqc">
+            <h2>4. Quality Assurance / Quality Control (ISO 17025)</h2>
+            <div class="plot-box" style="margin-bottom: 14px;">{{ qc_plot | safe }}</div>
+            {% if qc_rows %}
+            <div class="table-wrap">
+                <table>
+                    <thead>
+                        <tr>
+                            <th>Sample ID</th>
+                            <th>Type</th>
+                            <th>Parameter</th>
+                            <th class="num">Found</th>
+                            <th class="num">Target</th>
+                            <th class="num">% Rec / RPD</th>
+                            <th class="num">Limits</th>
+                            <th>Status</th>
+                            <th>Details</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% for q in qc_rows %}
+                        <tr>
+                            <td>{{ q.sample_id }}</td>
+                            <td>{{ q.qc_type }}</td>
+                            <td>{{ q.parameter }}</td>
+                            <td class="num">{{ q.found }}</td>
+                            <td class="num">{{ q.target }}</td>
+                            <td class="num">{{ q.rec }}</td>
+                            <td class="num">{{ q.limits }}</td>
+                            <td>
+                                {% if q.status == "PASS" %}
+                                <span class="badge badge-pass">PASS</span>
+                                {% else %}
+                                <span class="badge badge-fail">FAIL</span>
+                                {% endif %}
+                            </td>
+                            <td>{{ q.details }}</td>
+                        </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+            {% else %}
+            <p>No QA/QC evaluations recorded.</p>
+            {% endif %}
+        </section>
+
+        <section class="card" id="diagnostics">
+            <h2>5. Diagnostic Alerts</h2>
+            {% if alert_rows %}
+            <div class="table-wrap">
+                <table>
+                    <thead>
+                        <tr>
+                            <th>Severity</th>
+                            <th>Category</th>
+                            <th>Code</th>
+                            <th>Sample</th>
+                            <th>Analyte</th>
+                            <th>Message</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% for a in alert_rows %}
+                        <tr>
+                            <td>
+                                {% if a.severity == "ERROR" %}
+                                <span class="badge badge-error">ERROR</span>
+                                {% elif a.severity == "WARNING" %}
+                                <span class="badge badge-warn">WARNING</span>
+                                {% else %}
+                                <span class="badge badge-info">INFO</span>
+                                {% endif %}
+                            </td>
+                            <td>{{ a.category }}</td>
+                            <td><code>{{ a.code }}</code></td>
+                            <td>{{ a.sample_id }}</td>
+                            <td>{{ a.analyte }}</td>
+                            <td>{{ a.message }}</td>
+                        </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+            {% else %}
+            <p><span class="badge badge-pass">CLEAR</span> Zero diagnostic alerts raised.</p>
+            {% endif %}
+        </section>
+
+        <footer>
+            Generated with <strong>icptools</strong> · Live Excel formula workbook remains the primary ISO/IEC 17025 deliverable.
+        </footer>
+    </main>
+
+    <script>
+        function applyPlotlyTheme(theme) {
+            if (typeof Plotly === "undefined") return;
+            const fontColor = theme === "dark" ? "#F1F5F9" : "#0F172A";
+            const gridColor = theme === "dark" ? "rgba(148, 163, 184, 0.2)" : "rgba(148, 163, 184, 0.28)";
+            document.querySelectorAll(".js-plotly-plot").forEach(function (gd) {
+                Plotly.relayout(gd, {
+                    "font.color": fontColor,
+                    "xaxis.gridcolor": gridColor,
+                    "yaxis.gridcolor": gridColor,
+                    "xaxis2.gridcolor": gridColor,
+                    "yaxis2.gridcolor": gridColor,
+                });
+            });
+        }
+        function toggleTheme() {
+            const root = document.documentElement;
+            const next = root.getAttribute("data-theme") === "dark" ? "light" : "dark";
+            root.setAttribute("data-theme", next);
+            document.getElementById("themeToggle").textContent = next === "dark" ? "Light Mode" : "Dark Mode";
+            applyPlotlyTheme(next);
+        }
+    </script>
+</body>
+</html>

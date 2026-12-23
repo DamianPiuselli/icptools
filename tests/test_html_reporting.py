@@ -1,0 +1,115 @@
+"""Tests for standalone interactive Plotly/Jinja2 HTML reporting."""
+
+from pathlib import Path
+
+import pandas as pd
+import plotly.graph_objects as go
+
+from icptools import (
+    Analyte,
+    Batch,
+    Processor,
+    Sample,
+    SampleMatrix,
+    SampleType,
+    build_calibration_figure,
+    build_istd_stability_figure,
+    build_qc_summary_figure,
+    export_html_report,
+    export_html_report_bytes,
+    render_html_report,
+)
+
+
+def _build_html_test_batch() -> tuple[Batch, Processor]:
+    batch = Batch(name="HTMLReportBatch")
+    batch.add_analyte(Analyte("Rh103", "Rh", 103, is_internal_standard=True))
+    batch.add_analyte(Analyte("Pb208", "Pb", 208), internal_standard_name="Rh103")
+
+    is_cps = 50000.0
+    for lvl in (0.0, 5.0, 25.0, 100.0):
+        batch.add_sample(
+            Sample(
+                f"S{int(lvl)}",
+                SampleType.BLANK if lvl == 0.0 else SampleType.STANDARD,
+                known_concentrations={"Pb208": lvl},
+                raw_intensities={"Rh103": is_cps, "Pb208": (0.05 * lvl + 0.002) * is_cps},
+            )
+        )
+    batch.add_sample(
+        Sample(
+            "BELOW_LOQ",
+            SampleType.UNKNOWN,
+            matrix=SampleMatrix.LIQUID,
+            raw_intensities={"Rh103": is_cps, "Pb208": 0.003 * is_cps},
+        )
+    )
+    batch.add_sample(
+        Sample(
+            "OVER_RANGE",
+            SampleType.UNKNOWN,
+            matrix=SampleMatrix.LIQUID,
+            raw_intensities={"Rh103": is_cps * 0.60, "Pb208": 7.0 * is_cps},  # over max std + low ISTD
+        )
+    )
+    batch.add_sample(
+        Sample(
+            "CCV_25",
+            SampleType.QC,
+            expected_concentrations={"Pb208": 25.0},
+            raw_intensities={"Rh103": is_cps, "Pb208": (0.05 * 25.2 + 0.002) * is_cps},
+        )
+    )
+    proc = Processor(batch, weighting="blank_offset")
+    proc.process()
+    return batch, proc
+
+
+def test_plotly_figure_builders_and_empty_guards() -> None:
+    batch, proc = _build_html_test_batch()
+    cal_fig = build_calibration_figure(proc, "Pb208")
+    istd_fig = build_istd_stability_figure(batch)
+    qc_fig = build_qc_summary_figure(
+        pd.DataFrame([{"QC Type": "CCV", "Status": "PASS"}, {"QC Type": "ISTD", "Status": "FAIL"}])
+    )
+    assert isinstance(cal_fig, go.Figure) and len(cal_fig.data) >= 2
+    assert isinstance(istd_fig, go.Figure) and len(istd_fig.data) >= 1
+    assert isinstance(qc_fig, go.Figure) and len(qc_fig.data) == 2
+
+    # Empty / missing edge cases
+    empty_batch = Batch(name="Empty")
+    empty_proc = Processor(empty_batch)
+    assert isinstance(build_calibration_figure(empty_proc, "Missing"), go.Figure)
+    assert isinstance(build_istd_stability_figure(empty_batch), go.Figure)
+    assert isinstance(build_qc_summary_figure(pd.DataFrame()), go.Figure)
+
+
+def test_render_html_online_and_offline(tmp_path: Path) -> None:
+    batch, proc = _build_html_test_batch()
+
+    html_online = render_html_report(
+        batch,
+        proc,
+        report_title="River Monitoring HTML",
+        lab_name="Trace Metals Lab",
+        instrument_loqs={"Pb208": 0.5},
+        notes="Checked carryover on OVER_RANGE.",
+        offline=False,
+    )
+    assert "cdn.plot.ly" in html_online
+    assert "River Monitoring HTML" in html_online
+    assert "Trace Metals Lab" in html_online
+    assert "Checked carryover on OVER_RANGE." in html_online
+    assert "&lt; 0.50" in html_online
+    assert "PASS" in html_online
+    assert "SAMPLE_OVER_RANGE" in html_online
+
+    html_offline = render_html_report(batch, proc, offline=True)
+    assert '<script src="https://cdn.plot.ly/' not in html_offline
+    assert len(html_offline) > 500_000
+
+    out_path = tmp_path / "report.html"
+    export_html_report(batch, proc, out_path, report_title="Saved HTML", offline=False)
+    assert out_path.exists()
+    raw_bytes = export_html_report_bytes(batch, proc, report_title="Saved HTML", offline=False)
+    assert b"Saved HTML" in raw_bytes
