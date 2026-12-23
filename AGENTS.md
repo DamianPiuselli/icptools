@@ -29,16 +29,26 @@ Esta guía define las mejores prácticas, la arquitectura del dominio y los fluj
 
 | Módulo / Clase | Propósito | Cuándo usarlo |
 | :--- | :--- | :--- |
-| `Batch` | Contenedor principal de la corrida analítica | Siempre: agrupa analitos, estándares internos y muestras |
-| `Sample` | Entidad de muestra individual | Representa calibradores, blancos, QCs y muestras desconocidas |
-| `Analyte` | Definición de elemento/isótopo ($\text{Cr}^{52}$, $\text{Sc}^{45}$, etc.) | Configuración de elementos y designación de ISTD |
-| `parse_agilent_counts` | Parser de Excel exportado por Agilent MassHunter | Para importar cuentas CPS y metadatos de corridas reales |
-| `parse_agilent_calibration` | Parser de tabla `CAL.xlsx` de Agilent | Para extraer niveles de concentración y mapeo de ISTD |
+| `Batch` | Contenedor principal de la corrida analítica | Siempre: agrupa analitos, estándares internos, muestras y exclusiones no destructivas |
+| `Sample` | Entidad de muestra individual | Calibradores, blancos, QCs, muestras desconocidas, `excluded`, `client_name` / `display_name` |
+| `Analyte` | Definición de elemento/isótopo o línea ICP-OES | Configuración de elementos, modo de gas (`He`, `No Gas`) y designación de ISTD |
+| `parse_agilent_counts` | Parser de Excel de Agilent MassHunter (path o `bytes`) | Importar cuentas CPS, `CPS RSD` y metadatos de corridas reales |
+| `parse_agilent_calibration` | Parser de tabla `CAL.xlsx` de Agilent (path o `bytes`) | Extraer niveles normalizados a $\mu\text{g/L}$ y mapeo de ISTD |
 | `apply_calibration_table` | Asigna concentraciones conocidas a los calibradores | Vincula `CAL.xlsx` con el `Batch` |
-| `parse_sample_prep` / `apply_sample_prep` | Ingesta de pesadas, humedades y dilución | Para cargar planillas de preparación (.xlsx/.csv) en el `Batch` |
-| `Processor` | Motor del pipeline de cálculo | IS-correction $\rightarrow$ Calibración $\rightarrow$ Blancos $\rightarrow$ Prep Math |
-| `export_excel_formula_report` | Exportador nativo de Excel con fórmulas | Para generar la hoja analítica completa con fórmulas vivas |
-| `export_split_dilution_report` | Generador del reporte de 3 pestañas | Cuando se miden mayoritarios diluidos y trazas sin diluir |
+| `parse_generic_counts` / `list_excel_sheets` / `detect_delimiter` / `detect_header_row` | Ingesta genérica multi-fabricante CSV/TSV/Excel e ICP-OES | Exportaciones Thermo, PerkinElmer, CSV europeos (`;`/`,`) o longitudes de onda (`Fe 238.204`) |
+| `parse_sample_prep` / `apply_sample_prep` | Ingesta de pesadas, humedades y dilución (path o `bytes`) | Cargar planillas de preparación (.xlsx/.csv, encabezados ES/EN) en el `Batch` |
+| `BUILTIN_STANDARD_MIXES` / `get_standard_mix` | Catálogo de mezclas certificadas (`StandardMix`) | `Merck_Certipur_VI`, `EPA_200_8_Mix_10ppm`, `Major_Cations_1000ppm` |
+| `Processor` | Motor del pipeline de cálculo | IS recovery $\rightarrow$ IS-correction $\rightarrow$ Calibración $\rightarrow$ Blancos $\rightarrow$ Prep Math |
+| `estimate_instrumental_lod_loq` | Estimador de LoD/LoQ instrumental desde blancos | Calcula $3\sigma_{\text{blk}}/m$ y $10\sigma_{\text{blk}}/m$ usando $\ge 2$ réplicas `CalBlk` |
+| `run_diagnostics` / `diagnostics_to_dataframe` / `DiagnosticAlert` | Diagnósticos estructurados ICP-MS / ICP-OES | Detecta ISTD fuera de rango, CPS RSD alto, $R^2$/`%RE`, over-range, MBLK alto y duplicados sin pareja |
+| `QCEvaluator` / `get_qc_summary` | Auditoría QA/QC ISO 17025 / EPA | Evalúa `% ISTD`, `CCV`/`CRM`, `DUP` (`% RPD`) y `SPIKE` (`% Rec`) |
+| `export_excel_formula_report` / `export_excel_formula_bytes` | Exportador nativo de Excel con fórmulas vivas | Hoja analítica completa + hoja QA/QC opcional (path, `BytesIO` o `bytes`) |
+| `export_split_dilution_report` / `export_split_dilution_bytes` | Generador del reporte de 3 pestañas | Mayoritarios diluidos (`mg/L`) + trazas sin diluir (`ug/L`) + Unificado vivo |
+| `select_optimal_dilution` / `export_multidilution_report` / `export_multidilution_bytes` | Motor *auto-ranging* multi-dilución (N niveles) | Selecciona automáticamente la mejor dilución en rango por analito/muestra + hoja QA/QC completa |
+| `export_html_report` / `export_html_report_bytes` | Reporte HTML interactivo standalone (Plotly + Jinja2) | Dashboard Light/Dark (online CDN u offline embebido) complementario al Excel |
+| `LabProfile` / `QCLimits` | Perfil reutilizable de laboratorio en TOML | ISTDs preferidos, LoQs por defecto, límites QA/QC y mezclas `StandardMix` propias |
+| `RunRecipe` / `SampleOverride` | Registro determinístico en TOML + generador `process_run.py` | Reproducibilidad exacta entre scripts Python, CLI y webapp |
+| `icptools-app` | Workbench interactivo en navegador (Streamlit / `stlite` WASM) | Flujo sin código en 6 pestañas (local o 100% client-side en GitHub Pages) |
 
 ---
 
@@ -258,13 +268,132 @@ export_excel_formula_report(
 
 ---
 
+### Receta 6: Exclusiones No Destructivas, `LabProfile`, `RunRecipe.toml` y Reporte HTML
+
+Para flujos auditables reutilizables entre Python, CLI y la webapp:
+
+```python
+from pathlib import Path
+from icptools import (
+    LabProfile,
+    Processor,
+    RunRecipe,
+    apply_calibration_table,
+    diagnostics_to_dataframe,
+    export_excel_formula_report,
+    export_html_report,
+    get_standard_mix,
+    parse_agilent_calibration,
+    parse_agilent_counts,
+    run_diagnostics,
+)
+
+data_dir = Path(__file__).resolve().parent
+profile = LabProfile.from_toml("examples/profiles/example_lab_profile.toml")
+
+batch = parse_agilent_counts(data_dir / "FQ_COUNTS.xlsx")
+apply_calibration_table(batch, parse_agilent_calibration(data_dir / "CAL.xlsx"))
+profile.apply_istd_preferences(batch)
+
+# Exclusiones no destructivas y mapeo de nombre de cliente (se preservan IDs crudos)
+batch.exclude_sample("WASH_01", reason="Acid rinse blank")
+batch.exclude_calibration_point("Fe56", "S9")  # solo para Fe56
+batch.set_client_name("26-001", "MUESTRA_CLIENTE_A")
+
+# Ponderación por analito (opcional)
+batch.analyte_weightings["Pb208"] = "1/x^2"
+
+# Alternativa si no hay CAL.xlsx: aplicar mezcla certificada
+# mix = get_standard_mix("Merck_Certipur_VI", custom_mixes=profile.standard_mixes)
+# batch.apply_standard_mix(mix, levels={"S0": 0.0, "S1": 1.0, "S2": 10.0, "S3": 100.0})
+
+proc = Processor(batch, weighting=profile.default_weighting)
+proc.process()
+
+# Diagnósticos estructurados
+alerts = run_diagnostics(batch, proc, is_limits=profile.qc_limits.is_recovery, instrument_loqs=profile.default_loqs)
+print(diagnostics_to_dataframe(alerts).to_string(index=False))
+
+# Exportar Excel vivo + HTML interactivo offline + receta TOML + script co-localizado
+export_excel_formula_report(
+    batch=batch,
+    output_path=data_dir / "Reporte_Auditable.xlsx",
+    instrument_loqs=profile.default_loqs,
+    weighting=profile.default_weighting,
+    include_qc_sheet=True,
+)
+export_html_report(
+    batch=batch,
+    processor=proc,
+    output_path=data_dir / "Reporte_Interactivo.html",
+    lab_name=profile.name,
+    instrument_loqs=profile.default_loqs,
+    offline=True,
+)
+recipe = RunRecipe.from_batch(
+    batch,
+    proc,
+    instrument_loqs=profile.default_loqs,
+    qc_limits=profile.qc_limits,
+    notes="Excluido lavado WASH_01 y punto saturado S9 en Fe56.",
+)
+recipe.save_toml(data_dir / "run_recipe.toml")
+(data_dir / "process_run.py").write_text(
+    recipe.generate_python_script(output_filename="Reporte_Auditable.xlsx"),
+    encoding="utf-8",
+)
+```
+
+---
+
+### Receta 7: Ingesta Genérica CSV / ICP-OES y Reporte Auto-Ranging Multi-Dilución
+
+Para exportaciones CSV/TSV/Excel de otros fabricantes (Thermo, PerkinElmer, ICP-OES con longitudes de onda como `Fe 238.204`) o lotes con múltiples diluciones (`1x`, `10x`, `100x`):
+
+```python
+from pathlib import Path
+from icptools import (
+    Processor,
+    detect_delimiter,
+    detect_header_row,
+    export_multidilution_report,
+    get_standard_mix,
+    parse_generic_counts,
+)
+
+data_dir = Path(__file__).resolve().parent
+raw_bytes = (data_dir / "oes_run.csv").read_bytes()
+delim = detect_delimiter(raw_bytes)
+hdr = detect_header_row(raw_bytes, filename="oes_run.csv", delimiter=delim)
+
+batch = parse_generic_counts(raw_bytes, filename="oes_run.csv", header_row=hdr, delimiter=delim, decimal=",")
+mix = get_standard_mix("Major_Cations_1000ppm")
+if mix is not None:
+    batch.apply_standard_mix(mix, levels={"S0": 0.0, "S1": 1.0, "S2": 10.0, "S3": 100.0})
+
+proc = Processor(batch, weighting="1/x")
+proc.process()
+
+export_multidilution_report(
+    batch=batch,
+    output_path=data_dir / "Reporte_MultiDilucion.xlsx",
+    weighting="1/x",
+    include_qc_sheet=True,
+)
+```
+
+---
+
 ## 4. Opciones de Ponderación de Calibración (`weighting`)
 
-Al instanciar `Processor(batch, weighting=...)`:
+Al instanciar `Processor(batch, weighting=...)` (o por analito vía `batch.analyte_weightings[analito] = ...`):
 
-* `"none"`: Regresión lineal por mínimos cuadrados ordinarios ($y = mx + b$). Útil cuando el rango es estrecho (menos de 2 órdenes de magnitud).
-* `"1/x"`: Ponderación inversa a la concentración ($w_i = 1/x_i$). Reduce la influencia de los puntos altos sobre el intercepto.
+* `"none"`: Regresión lineal por mínimos cuadrados ordinarios ($W_i = 1$, $y = mx + b$). Útil cuando el rango es estrecho (menos de 2 órdenes de magnitud).
 * `"blank_offset"`: **Recomendado para ICP-MS en trazas**. Fija el intercepto exactamente en la respuesta del blanco de calibración ($x=0$) y calcula la pendiente óptima $m = \frac{\sum x(y - b)}{\sum x^2}$. Garantiza que el blanco dé exactamente $0.0\ \mu\text{g/L}$ y previene concentraciones negativas artificiales en trazas.
+* `"1/x"`: Ponderación real de varianza $W_i = 1 / \max(x_i, x_{\text{floor}})$ (minimiza $\sum W_i (y_i - \hat{y}_i)^2$, donde $x_{\text{floor}}$ es el menor estándar positivo). Ideal para rangos de 2 a 4 órdenes de magnitud; el exportador Excel agrega automáticamente una columna `Weight (1/x)` y fórmulas WLS `SUMPRODUCT` vivas.
+* `"1/x^2"`: Ponderación real de varianza $W_i = 1 / \max(x_i, x_{\text{floor}})^2$. Óptima para rangos amplios (3–5 órdenes de magnitud) con `%RSD` constante; también emite fórmulas WLS `SUMPRODUCT` vivas en Excel.
+
+Para estimar LoD/LoQ instrumentales desde réplicas `CalBlk` ($\ge 2$): `estimate_instrumental_lod_loq(batch, proc, analyte_name)`.
 
 ---
 
@@ -272,7 +401,7 @@ Al instanciar `Processor(batch, weighting=...)`:
 
 Antes de considerar una tarea analítica como completada:
 
-1. **Verificar $R^2$ de Calibración**:
+1. **Verificar $R^2$, `%RE` y ajuste de Calibración**:
    ```python
    from icptools import get_calibration_summary
 
@@ -280,8 +409,18 @@ Antes de considerar una tarea analítica como completada:
    for _, row in cal_sum.iterrows():
        assert row["Fit Successful"] is True
        assert row["R-squared"] >= 0.995, f"R2 bajo para {row['Analyte']}: {row['R-squared']}"
+       if row["Max |%RE|"] is not None:
+           assert row["Max |%RE|"] <= 20.0, f"%RE alto para {row['Analyte']}: {row['Max |%RE|']:.1f}%"
    ```
-2. **Verificar Ausencia de Errores en Fórmulas de Excel**:
+2. **Ejecutar Diagnósticos y QA/QC**:
+   ```python
+   from icptools import diagnostics_to_dataframe, get_qc_summary, run_diagnostics
+
+   alerts = run_diagnostics(batch, proc, instrument_loqs=loqs)
+   print(diagnostics_to_dataframe(alerts).to_string(index=False))
+   print(get_qc_summary(batch).to_string(index=False))
+   ```
+3. **Verificar Ausencia de Errores en Fórmulas de Excel (y paridad vía LibreOffice si está instalado)**:
    ```python
    import openpyxl
 
@@ -290,9 +429,9 @@ Antes de considerar una tarea analítica como completada:
        for row in ws.iter_rows(values_only=True):
            for cell in row:
                val = str(cell or "")
-               assert not any(err in val for err in ["#VALUE!", "#REF!", "#DIV/0!", "#NAME?"])
+               assert not any(err in val for err in ["#VALUE!", "#REF!", "#DIV/0!", "#NAME?", "#N/A", "Err:"])
    ```
-3. **Comprobar Réplicas de Campo y Duplicados**:
+4. **Comprobar Réplicas de Campo y Duplicados**:
    Calcular el RPD (Relative Percent Difference) entre réplicas (como `ALPHA` y `BETA`). Para elementos mayoritarios, el RPD esperado es $< 10\%$.
 
 ---
@@ -313,7 +452,9 @@ Para un ejemplo completo, funcional y auditable con archivos de Agilent MassHunt
 Para evolucionar `icptools` por fases incrementales (ver [`BACKLOG.md`](BACKLOG.md)):
 
 1. **Especificación previa (`docs/specs/`)**: Antes de implementar un nuevo modelo matemático, ponderación, parser, esquema TOML o fórmula Excel, redactar la spec usando [`docs/specs/TEMPLATE.md`](docs/specs/TEMPLATE.md).
-2. **Skill de desarrollo**: Seguir el flujo por *vertical slices* en [`.agents/skills/icptools-dev-workflow/SKILL.md`](.agents/skills/icptools-dev-workflow/SKILL.md).
+2. **Skills para agentes**:
+   - Procesamiento de corridas analíticas: [`.agents/skills/icptools-data-processing/SKILL.md`](.agents/skills/icptools-data-processing/SKILL.md).
+   - Desarrollo y extensión por *vertical slices*: [`.agents/skills/icptools-dev-workflow/SKILL.md`](.agents/skills/icptools-dev-workflow/SKILL.md).
 3. **Regresión numérica y paridad con Excel (`tests/golden/`)**: Mantener `tests/golden/test_golden_pipelines.py` pasando con tolerancia `1e-12` y paridad numérica verificada vía LibreOffice headless (`0` errores en fórmulas). No sobrescribir archivos crudos ni reportes versionados en `examples/environmental_water_study/` ni en `local_data/`.
 4. **Verificación obligatoria antes de cerrar un cambio**:
    ```bash

@@ -182,3 +182,14 @@ def test_generate_python_script_valid_and_executable(tmp_path: Path) -> None:
     )
     assert "Saved Excel report" in result.stdout
     assert (tmp_path / "Generated_Report.xlsx").exists()
+
+
+def test_example_lab_profile_loads_cleanly() -> None:
+    profile_path = REPO_ROOT / "examples" / "profiles" / "example_lab_profile.toml"
+    profile = LabProfile.from_toml(profile_path)
+    assert profile.name == "Environmental & Trace Metals Laboratory"
+    assert profile.default_weighting == "blank_offset"
+    assert profile.preferred_istd_map["Pb"] == "Bi"
+    assert profile.default_loqs["Pb208"] == pytest.approx(0.1)
+    assert "Custom_Trace_Mix" in profile.standard_mixes
+    assert profile.standard_mixes["Custom_Trace_Mix"].stock_concentrations["Fe"] == pytest.approx(100.0)
