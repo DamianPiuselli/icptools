@@ -26,6 +26,14 @@ from .parsers import (
     read_raw_table,
 )
 from .pipeline import Processor
+from .profiles import (
+    BUILTIN_STANDARD_MIXES,
+    LabProfile,
+    QCLimits,
+    RunRecipe,
+    SampleOverride,
+    get_standard_mix,
+)
 from .qc import (
     QCEvaluationResult,
     QCEvaluator,
@@ -77,6 +85,12 @@ __all__ = [
     "DiagnosticAlert",
     "run_diagnostics",
     "diagnostics_to_dataframe",
+    "BUILTIN_STANDARD_MIXES",
+    "get_standard_mix",
+    "QCLimits",
+    "LabProfile",
+    "SampleOverride",
+    "RunRecipe",
     "select_optimal_dilution",
     "export_multidilution_report",
     "export_multidilution_bytes",

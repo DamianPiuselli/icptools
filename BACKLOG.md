@@ -36,7 +36,7 @@ Roadmap for evolving **icptools** from a script-first ICP-MS/ICP-OES processing 
 
 ## Phase 2: Reproducible Profiles, Recipes & HTML Reporting
 
-- [ ] **PR 2.1 — `LabProfile`, `RunRecipe` (TOML), `StandardMix` Catalog & `process_run.py` Generator** (`feat/profiles-and-recipes`)
+- [x] **PR 2.1 — `LabProfile`, `RunRecipe` (TOML), `StandardMix` Catalog & `process_run.py` Generator** (`feat/profiles-and-recipes`)
   - *Depends on:* PR 1.1, PR 1.2, PR 1.3
   - *Scope:* Spec in `docs/specs/`; implement `src/icptools/profiles/` (strict `mypy`) with TOML `LabProfile` (lab name/logo, `StandardMix` presets such as Merck Certipur VI, preferred ISTD mappings, default LoQs, QA/QC limits) and deterministic `RunRecipe` (`to_toml`, `from_toml_text`, `apply_to_batch`, `from_batch`); add a generator emitting co-locatable `process_run.py` scripts matching `AGENTS.md`.
   - *Acceptance:* Round-trip `RunRecipe` replay matches imperative processing to `1e-12`; `make check` passes.
