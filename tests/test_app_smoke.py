@@ -161,3 +161,53 @@ def test_p1_workbench_controls_bulk_prep_qc_targets_and_lowest_loq() -> None:
     at.run()
     assert not at.exception
     assert "btn_tab5_loq_lowest_std" in {b.key for b in at.button if b.key}
+
+
+@pytest.mark.slow
+def test_p2_tab3_toolbar_and_tab5_multiline_comparison() -> None:
+    at = AppTest.from_file(APP_PATH, default_timeout=30)
+    at.run()
+    at.button(key="hero_demo_mixed").click().run()
+    assert not at.exception
+
+    # Tab 3: Prev/Next analyte, Flagged only, Log-Log, Overlay unknowns
+    at.session_state["active_tab"] = TAB_LABELS[3]
+    at.run()
+    assert not at.exception
+    t3_btns = {b.key for b in at.button if b.key}
+    assert {"btn_prev_analyte", "btn_next_analyte"} <= t3_btns
+    t3_chks = {c.key for c in at.checkbox if c.key}
+    assert {"tab3_flagged_only", "tab3_log_scale", "tab3_show_unknowns"} <= t3_chks
+    at.button(key="btn_next_analyte").click().run()
+    assert not at.exception
+    at.checkbox(key="tab3_log_scale").set_value(True).run()
+    assert not at.exception
+
+    # Load a long-format multi-wavelength ICP-OES CSV directly into session_state to test Tab 0 + Tab 5 multi-line
+    long_oes_csv = (
+        "Sample Label,Type,Element Label,View,Intensity (c/s),%RSD,Dilution\n"
+        "S0,Blank,Fe 238.204,Axial,10.0,1.0,1\n"
+        "S0,Blank,Fe 259.940,Radial,10.0,1.0,1\n"
+        "S0,Blank,Y 371.029 (ISTD),Axial,50000.0,0.8,1\n"
+        "S1,Standard,Fe 238.204,Axial,5010.0,0.9,1\n"
+        "S1,Standard,Fe 259.940,Radial,5010.0,0.9,1\n"
+        "S1,Standard,Y 371.029 (ISTD),Axial,50000.0,0.8,1\n"
+        "UNK1,Sample,Fe 238.204,Axial,2510.0,1.1,1\n"
+        "UNK1,Sample,Fe 259.940,Radial,4510.0,1.1,1\n"
+        "UNK1,Sample,Y 371.029 (ISTD),Axial,50000.0,0.8,1\n"
+    ).encode("utf-8")
+    at.session_state["counts_bytes"] = long_oes_csv
+    at.session_state["counts_name"] = "oes_long.csv"
+    at.session_state["parser_mode"] = "generic"
+    at.session_state["cal_bytes"] = None
+    at.session_state["calibration_concentrations"] = {
+        "S0": {"Fe_238.204": 0.0, "Fe_259.940": 0.0},
+        "S1": {"Fe_238.204": 100.0, "Fe_259.940": 100.0},
+    }
+    at.session_state["active_tab"] = TAB_LABELS[5]
+    at.run()
+    assert not at.exception
+    assert "btn_apply_preferred_lines" in {b.key for b in at.button if b.key}
+    at.button(key="btn_apply_preferred_lines").click().run()
+    assert not at.exception
+    assert len(at.session_state["report_analytes"]) == 1

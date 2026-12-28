@@ -2,7 +2,7 @@ import io
 import re
 import warnings
 from pathlib import Path
-from typing import BinaryIO, Dict, Optional, Union
+from typing import Any, BinaryIO, Dict, Optional, Union
 
 import pandas as pd
 
@@ -34,6 +34,20 @@ def _parse_analyte_header(col_str: str):
     return None
 
 
+def _read_excel_with_fallback(source: Any, sheet_name: Union[str, int]) -> pd.DataFrame:
+    """Reads an Excel worksheet, falling back to sheet 0 only when default ``'Sheet1'`` is absent."""
+    with warnings.catch_warnings():
+        warnings.filterwarnings("ignore", category=UserWarning, module="openpyxl")
+        try:
+            return pd.read_excel(source, sheet_name=sheet_name)
+        except ValueError:
+            if sheet_name == "Sheet1":
+                if hasattr(source, "seek"):
+                    source.seek(0)
+                return pd.read_excel(source, sheet_name=0)
+            raise
+
+
 def _open_excel_source(
     file_path: Union[str, Path, bytes, BinaryIO],
     sheet_name: Union[str, int],
@@ -41,24 +55,14 @@ def _open_excel_source(
     """Reads an Excel sheet from a path, bytes buffer, or stream and returns (df, label)."""
     if isinstance(file_path, (bytes, bytearray)):
         buf = io.BytesIO(bytes(file_path))
-        label = "Uploaded_Batch"
-        with warnings.catch_warnings():
-            warnings.filterwarnings("ignore", category=UserWarning, module="openpyxl")
-            df = pd.read_excel(buf, sheet_name=sheet_name)
-        return df, label
+        return _read_excel_with_fallback(buf, sheet_name), "Uploaded_Batch"
     if hasattr(file_path, "read"):
         label = Path(str(getattr(file_path, "name", "") or "Uploaded_Batch")).stem or "Uploaded_Batch"
-        with warnings.catch_warnings():
-            warnings.filterwarnings("ignore", category=UserWarning, module="openpyxl")
-            df = pd.read_excel(file_path, sheet_name=sheet_name)
-        return df, label
+        return _read_excel_with_fallback(file_path, sheet_name), label
     path = Path(file_path)
     if not path.exists():
         raise FileNotFoundError(f"File not found: {path}")
-    with warnings.catch_warnings():
-        warnings.filterwarnings("ignore", category=UserWarning, module="openpyxl")
-        df = pd.read_excel(path, sheet_name=sheet_name)
-    return df, path.stem
+    return _read_excel_with_fallback(path, sheet_name), path.stem
 
 
 def parse_agilent_counts(
@@ -183,11 +187,29 @@ def parse_agilent_counts(
     for row_idx in range(1, len(df)):
         row = df.iloc[row_idx]
 
-        # Check rejection flag
+        # Check rejection flag (non-destructive: keep row for audit trail with excluded=True)
+        is_rejected = False
         if "Rjct" in meta_indices:
             rjct_val = row.iloc[meta_indices["Rjct"]]
-            if pd.notna(rjct_val) and bool(rjct_val) is True:
-                continue
+            if pd.notna(rjct_val) and (
+                (isinstance(rjct_val, bool) and rjct_val)
+                or (isinstance(rjct_val, (int, float)) and rjct_val != 0)
+                or (isinstance(rjct_val, str) and rjct_val.strip().lower() in ("true", "yes", "1", "x", "rjct"))
+            ):
+                is_rejected = True
+
+        acq_datetime: Optional[str] = None
+        if "Acq. Date-Time" in meta_indices:
+            raw_dt = row.iloc[meta_indices["Acq. Date-Time"]]
+            if pd.notna(raw_dt):
+                if hasattr(raw_dt, "isoformat"):
+                    try:
+                        acq_datetime = str(raw_dt.isoformat(sep=" ", timespec="seconds"))
+                    except TypeError:
+                        acq_datetime = str(raw_dt.isoformat())
+                else:
+                    dt_txt = str(raw_dt).strip()
+                    acq_datetime = dt_txt if dt_txt else None
 
         data_file = (
             str(row.iloc[meta_indices["Data File"]]).strip()
@@ -266,7 +288,10 @@ def parse_agilent_counts(
             data_file=data_file,
             comment=comment,
             level=level_val,
+            acq_datetime=acq_datetime,
             dilution_factor=dil_factor,
+            excluded=is_rejected,
+            exclusion_reason="Rejected in MassHunter" if is_rejected else None,
         )
 
         # Extract CPS counts and CPS RSDs

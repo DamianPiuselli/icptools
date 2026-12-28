@@ -398,3 +398,40 @@ def test_p1_merge_matrix_lowest_loq_bulk_prep_qc_targets_and_scoping() -> None:
     html_txt = html_b.decode("utf-8")
     results_sec = html_txt.split('id="results"', 1)[1].split("</section>", 1)[0]
     assert "SOIL_SOUTH_03" in results_sec and "SOIL_NORTH_01" not in results_sec
+
+
+def test_p2_multiline_interference_comparison_and_preferred_lines() -> None:
+    from icptools.app.helpers import apply_preferred_lines, build_line_comparison_df, get_multiline_elements
+    from icptools.models import Analyte, Batch, Sample, SampleType
+    from icptools.pipeline import Processor
+
+    b = Batch("MultiLineTest")
+    b.add_analyte(Analyte("Fe56_NoGas", "Fe", 56, gas_mode="No Gas"))
+    b.add_analyte(Analyte("Fe56_He", "Fe", 56, gas_mode="He"))
+    b.add_analyte(Analyte("Cr52", "Cr", 52, gas_mode="He"))
+    b.add_analyte(Analyte("Sc45", "Sc", 45, is_internal_standard=True, gas_mode="He"))
+    b.analyte_to_is = {"Fe56_NoGas": "Sc45", "Fe56_He": "Sc45", "Cr52": "Sc45"}
+
+    u1 = Sample("S_INTERF", SampleType.UNKNOWN, acq_datetime="2026-06-15 11:00:00")
+    u1.instrument_concentrations = {"Fe56_NoGas": 90.0, "Fe56_He": 45.0, "Cr52": 10.0}
+    u2 = Sample("S_CLEAN", SampleType.UNKNOWN, acq_datetime="2026-06-15 11:05:00")
+    u2.instrument_concentrations = {"Fe56_NoGas": 51.0, "Fe56_He": 50.0, "Cr52": 10.0}
+    b.add_sample(u1)
+    b.add_sample(u2)
+    proc = Processor(b)
+
+    ml = get_multiline_elements(b)
+    assert ml == {"Fe": ["Fe56_NoGas", "Fe56_He"]}
+
+    comp_df = build_line_comparison_df(b, proc, max_diff_pct=15.0)
+    assert len(comp_df) == 2
+    by_sample = comp_df.set_index("Sample")
+    assert by_sample.loc["S_INTERF", "Status"] == "INTERFERENCE?"
+    assert by_sample.loc["S_CLEAN", "Status"] == "OK"
+
+    preferred = apply_preferred_lines(b, {"Fe": "Fe56_He"})
+    assert preferred == ["Fe56_He", "Cr52"]
+
+    ed_df = build_samples_editor_df(b)
+    assert "Acq. Date-Time" in ed_df.columns
+    assert list(ed_df["Acq. Date-Time"]) == ["2026-06-15 11:00:00", "2026-06-15 11:05:00"]

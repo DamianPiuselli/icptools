@@ -133,3 +133,27 @@ def test_html_custom_qc_limits_and_streamlit_theme() -> None:
     for fig in (cal_st, istd_st, qc_st):
         assert fig.layout.font.color is None
         assert fig.layout.template.layout.paper_bgcolor is None
+
+
+def test_calibration_log_scale_unknown_overlay_and_line_comparison_figure() -> None:
+    from icptools import build_line_comparison_figure
+
+    batch, proc = _build_html_test_batch()
+    fig_log = build_calibration_figure(
+        proc, "Pb208", streamlit_theme=True, log_scale=True, show_unknowns=True, batch=batch
+    )
+    assert fig_log.layout.xaxis.type == "log"
+    assert fig_log.layout.yaxis.type == "log"
+    trace_names = [t.name for t in fig_log.data]
+    assert "Unknowns" in trace_names
+
+    # Multi-line comparison figure
+    b_ml = Batch("MultiLineFig")
+    b_ml.add_analyte(Analyte("Fe56_He", "Fe", 56, gas_mode="He"))
+    b_ml.add_analyte(Analyte("Fe56_NoGas", "Fe", 56, gas_mode="No Gas"))
+    u = Sample("U1", SampleType.UNKNOWN)
+    u.instrument_concentrations = {"Fe56_He": 45.0, "Fe56_NoGas": 88.0}
+    b_ml.add_sample(u)
+    fig_ml = build_line_comparison_figure(b_ml, "Fe", streamlit_theme=True)
+    assert isinstance(fig_ml, go.Figure)
+    assert len(fig_ml.data) == 2

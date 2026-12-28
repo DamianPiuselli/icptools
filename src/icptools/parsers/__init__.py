@@ -7,6 +7,7 @@ from .generic import (
     detect_delimiter,
     detect_header_row,
     infer_generic_column_mapping,
+    is_long_format_table,
     list_excel_sheets,
     parse_generic_counts,
     read_raw_table,
@@ -26,6 +27,7 @@ __all__ = [
     "detect_delimiter",
     "detect_header_row",
     "infer_generic_column_mapping",
+    "is_long_format_table",
     "read_raw_table",
     "parse_generic_counts",
 ]

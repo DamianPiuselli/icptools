@@ -31,6 +31,7 @@ from icptools.app.helpers import (
     DemoBundle,
     DemoKey,
     apply_bulk_prep_to_df,
+    apply_preferred_lines,
     auto_assign_best_istds,
     auto_exclude_washes_in_df,
     build_analyte_method_df,
@@ -39,6 +40,7 @@ from icptools.app.helpers import (
     build_client_preview_df,
     build_demo_dataset,
     build_generic_column_roles_df,
+    build_line_comparison_df,
     build_qc_targets_df,
     build_samples_editor_df,
     build_standard_mix_matrix,
@@ -55,6 +57,7 @@ from icptools.app.helpers import (
     extract_qc_targets_from_df,
     extract_sample_overrides_from_df,
     get_calibration_standards,
+    get_multiline_elements,
     load_batch_from_bytes,
     merge_calibration_matrices,
     merge_qc_targets_into_overrides,
@@ -81,6 +84,7 @@ from icptools.reporting import get_calibration_summary
 from icptools.reporting_html import (
     build_calibration_figure,
     build_istd_stability_figure,
+    build_line_comparison_figure,
     build_qc_summary_figure,
 )
 
@@ -381,6 +385,8 @@ def _apply_recipe_to_state(recipe: RunRecipe) -> None:
     st.session_state["unit"] = recipe.unit
     st.session_state["report_analytes"] = list(recipe.analytes)
     st.session_state["report_prep_groups"] = list(recipe.prep_groups)
+    st.session_state.pop("tab5_report_analytes", None)
+    st.session_state.pop("tab5_report_prep_groups", None)
     st.session_state["high_analytes"] = list(recipe.high_analytes)
     st.session_state["low_analytes"] = list(recipe.low_analytes)
     st.session_state["high_units"] = recipe.high_units
@@ -483,6 +489,8 @@ def _clear_file_specific_overrides() -> None:
     st.session_state["sample_overrides"] = []
     st.session_state["report_analytes"] = []
     st.session_state["report_prep_groups"] = []
+    st.session_state.pop("tab5_report_analytes", None)
+    st.session_state.pop("tab5_report_prep_groups", None)
     st.session_state["col_map_nonce"] = int(st.session_state.get("col_map_nonce", 0)) + 1
     st.session_state["samples_editor_nonce"] = int(st.session_state.get("samples_editor_nonce", 0)) + 1
     st.session_state["cal_editor_nonce"] = int(st.session_state.get("cal_editor_nonce", 0)) + 1
@@ -1042,6 +1050,11 @@ def main() -> None:
                         inferred_map = infer_generic_column_mapping(
                             raw_for_map, decimal=str(st.session_state["decimal"])
                         )
+                        if inferred_map.get("layout") == "long":
+                            st.info(
+                                "Detected long-format ICP-OES / ICP-MS table (auto-pivoted by sample & element/wavelength).",
+                                icon=":material/pivot_table_chart:",
+                            )
                         col_map_nonce = int(st.session_state.get("col_map_nonce", 0))
                         opt_cols = ["(None)"] + all_cols
 
@@ -1164,6 +1177,7 @@ def main() -> None:
                             "Element": a.element,
                             "Mass": a.mass,
                             "Gas Mode": a.gas_mode or "—",
+                            "View Mode": a.view_mode or "—",
                             "Role": "ISTD" if a.is_internal_standard else "Analyte",
                             "Assigned ISTD": "—" if a.is_internal_standard else batch.analyte_to_is.get(a.name, "None"),
                         }
@@ -1304,6 +1318,7 @@ def main() -> None:
                         ),
                         "Vol (mL)": st.column_config.NumberColumn("Vol (mL)", min_value=0.1, format="%.1f"),
                         "DF": st.column_config.NumberColumn("DF", min_value=0.01, format="%.2f"),
+                        "Acq. Date-Time": st.column_config.TextColumn("Acq. Date-Time", disabled=True),
                     },
                 )
                 if _df_has_unsaved_changes(editor_df, edited):
@@ -1772,13 +1787,60 @@ def main() -> None:
                 quant_analytes = [name for name, a in batch.analytes.items() if not a.is_internal_standard]
                 istd_names = [name for name, a in batch.analytes.items() if a.is_internal_standard]
                 if quant_analytes:
-                    sel_an = st.selectbox("Inspect analyte curve & points", options=quant_analytes, index=0)
+                    flagged_analytes = [
+                        name
+                        for name in quant_analytes
+                        if (m := proc.calibration_models.get(name)) is None
+                        or not m.fit_successful
+                        or m.r_squared < qc_limits.min_r2
+                        or any(v is not None and abs(v) > qc_limits.max_cal_re_pct for v in m.pct_re.values())
+                    ]
+                    tb1, tb2, tb3, tb4, tb5 = st.columns([1.8, 0.7, 0.7, 1.0, 1.1])
+                    flagged_only = tb4.checkbox(
+                        f"Flagged only ({len(flagged_analytes)})",
+                        value=False,
+                        key="tab3_flagged_only",
+                    )
+                    inspect_opts = flagged_analytes if (flagged_only and flagged_analytes) else quant_analytes
+                    cur_sel = st.session_state.get("tab3_selected_analyte")
+                    if cur_sel not in inspect_opts:
+                        cur_sel = inspect_opts[0]
+                        st.session_state["tab3_selected_analyte"] = cur_sel
+                    cur_idx = inspect_opts.index(cur_sel)
+                    if tb2.button("Prev", key="btn_prev_analyte", icon=":material/chevron_left:", width="stretch"):
+                        st.session_state["tab3_selected_analyte"] = inspect_opts[(cur_idx - 1) % len(inspect_opts)]
+                        st.rerun()
+                    if tb3.button("Next", key="btn_next_analyte", icon=":material/chevron_right:", width="stretch"):
+                        st.session_state["tab3_selected_analyte"] = inspect_opts[(cur_idx + 1) % len(inspect_opts)]
+                        st.rerun()
+                    sel_an = tb1.selectbox(
+                        "Inspect analyte curve & points",
+                        options=inspect_opts,
+                        index=cur_idx,
+                        label_visibility="collapsed",
+                    )
+                    if sel_an is not None and sel_an != st.session_state.get("tab3_selected_analyte"):
+                        st.session_state["tab3_selected_analyte"] = sel_an
+                    with tb5:
+                        log_scale = st.checkbox(
+                            "Log–Log axes", value=False, key="tab3_log_scale", help=FIELD_HELP["log_scale"]
+                        )
+                        show_unknowns = st.checkbox(
+                            "Overlay unknowns", value=True, key="tab3_show_unknowns", help=FIELD_HELP["show_unknowns"]
+                        )
+
                     if sel_an is not None:
                         c_l, c_r = st.columns([1.2, 1.0])
                         with c_l:
                             st.plotly_chart(
                                 build_calibration_figure(
-                                    proc, sel_an, max_re_pct=qc_limits.max_cal_re_pct, streamlit_theme=True
+                                    proc,
+                                    sel_an,
+                                    max_re_pct=qc_limits.max_cal_re_pct,
+                                    streamlit_theme=True,
+                                    log_scale=log_scale,
+                                    show_unknowns=show_unknowns,
+                                    batch=batch,
                                 ),
                                 width="stretch",
                             )
@@ -2138,6 +2200,55 @@ def main() -> None:
                         st.rerun()
                     else:
                         st.info("No positive calibration standards found to derive LoQs.")
+
+                multiline_map = get_multiline_elements(batch)
+                if multiline_map:
+                    comp_df = build_line_comparison_df(batch, proc)
+                    has_interf = bool(not comp_df.empty and (comp_df["Status"] == "INTERFERENCE?").any())
+                    with st.expander(
+                        f"Multi-Isotope / Multi-Wavelength Interference Comparison ({len(multiline_map)} element(s))",
+                        expanded=has_interf,
+                        icon=":material/compare_arrows:",
+                    ):
+                        st.caption(FIELD_HELP["multiline_comparison"])
+                        if not comp_df.empty:
+                            st.dataframe(comp_df, width="stretch", hide_index=True)
+                        ml_elems = list(multiline_map.keys())
+                        sel_ml_elem = st.selectbox(
+                            "Plot comparison for element", options=ml_elems, key="tab5_multiline_plot_elem"
+                        )
+                        if sel_ml_elem is not None:
+                            st.plotly_chart(
+                                build_line_comparison_figure(batch, sel_ml_elem, streamlit_theme=True),
+                                width="stretch",
+                            )
+                        st.markdown("**Choose preferred reporting line per element**")
+                        pref_cols = st.columns(min(len(ml_elems), 4))
+                        chosen_prefs: Dict[str, str] = {}
+                        active_rep = set(st.session_state["report_analytes"])
+                        for idx_e, elem in enumerate(ml_elems):
+                            opts_e = multiline_map[elem]
+                            cur_pref = next((ln for ln in opts_e if ln in active_rep), opts_e[0])
+                            picked_ln = pref_cols[idx_e % len(pref_cols)].selectbox(
+                                f"{elem} line",
+                                options=opts_e,
+                                index=opts_e.index(cur_pref) if cur_pref in opts_e else 0,
+                                key=f"tab5_pref_line_{elem}",
+                            )
+                            if picked_ln is not None:
+                                chosen_prefs[elem] = picked_ln
+                        if st.button(
+                            "Apply preferred lines to report",
+                            key="btn_apply_preferred_lines",
+                            type="primary",
+                            icon=":material/check:",
+                        ):
+                            st.session_state["report_analytes"] = apply_preferred_lines(batch, chosen_prefs)
+                            st.session_state.pop("tab5_report_analytes", None)
+                            st.session_state["_pending_toast"] = (
+                                f"Applied preferred reporting lines for {len(chosen_prefs)} element(s)."
+                            )
+                            st.rerun()
 
                 st.subheader("Client report preview")
                 preview_df = build_client_preview_df(

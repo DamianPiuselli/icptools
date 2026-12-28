@@ -8,7 +8,7 @@ import io
 import re
 import warnings
 from pathlib import Path
-from typing import Any, BinaryIO, Dict, List, Optional, Tuple, Union
+from typing import Any, BinaryIO, Dict, List, Literal, Optional, Tuple, Union
 
 import pandas as pd
 
@@ -21,6 +21,7 @@ _ZIP_MAGIC = b"PK\x03\x04"
 _OLE_MAGIC = b"\xd0\xcf\x11\xe0"
 
 _SAMPLE_COL_SYNONYMS = (
+    "sample label",
     "sample name",
     "sample id",
     "sample_id",
@@ -35,6 +36,38 @@ _TYPE_COL_SYNONYMS = ("type", "sample type", "sample_type", "tipo", "tipo muestr
 _DILUTION_COL_SYNONYMS = ("dilution", "dilution factor", "total dil.", "dil. factor", "dil", "df", "factor dilucion")
 _LEVEL_COL_SYNONYMS = ("level", "cal level", "std level", "nivel")
 _COMMENT_COL_SYNONYMS = ("comment", "comments", "notes", "comentario")
+_ANALYTE_LABEL_COL_SYNONYMS = (
+    "element label",
+    "analyte label",
+    "element",
+    "analyte",
+    "wavelength",
+    "line",
+    "isotope",
+    "analito",
+    "elemento",
+)
+_INTENSITY_COL_SYNONYMS = (
+    "net intensity",
+    "mean intensity",
+    "intensity (c/s)",
+    "intensity",
+    "cps",
+    "counts",
+    "signal",
+    "intensidad",
+)
+_RSD_COL_SYNONYMS = ("%rsd", "% rsd", "rsd (%)", "cps rsd", "int rsd", "rsd")
+_VIEW_COL_SYNONYMS = ("view mode", "viewing mode", "plasma view", "view", "gas mode", "mode")
+_ACQ_COL_SYNONYMS = (
+    "acq. date-time",
+    "acq datetime",
+    "acquisition time",
+    "date-time",
+    "datetime",
+    "timestamp",
+    "fecha",
+)
 
 _ELEMENT_SYMBOLS = {
     "H",
@@ -314,9 +347,56 @@ def _parse_generic_analyte_header(
     return None
 
 
+def is_long_format_table(df: pd.DataFrame, *, decimal: str = ".") -> bool:
+    """
+    Returns True when ``df`` is a long-format ICP-OES / ICP-MS table (one row per
+    Sample × Element/Wavelength) rather than a wide-format matrix.
+    """
+    if df is None or df.empty or len(df.columns) < 3:
+        return False
+    cols = [str(c) for c in df.columns]
+    sample_col = _match_column(cols, _SAMPLE_COL_SYNONYMS)
+    analyte_col = _match_column(cols, _ANALYTE_LABEL_COL_SYNONYMS)
+    intensity_col = _match_column(cols, _INTENSITY_COL_SYNONYMS)
+    if not sample_col or not analyte_col or not intensity_col:
+        return False
+    if len({sample_col, analyte_col, intensity_col}) < 3:
+        return False
+    if not _column_has_numeric_data(df[intensity_col], decimal=decimal):
+        return False
+
+    meta_used = {
+        c
+        for c in (
+            sample_col,
+            analyte_col,
+            intensity_col,
+            _match_column(cols, _TYPE_COL_SYNONYMS),
+            _match_column(cols, _LEVEL_COL_SYNONYMS),
+            _match_column(cols, _DILUTION_COL_SYNONYMS),
+            _match_column(cols, _COMMENT_COL_SYNONYMS),
+            _match_column(cols, _RSD_COL_SYNONYMS),
+            _match_column(cols, _VIEW_COL_SYNONYMS),
+            _match_column(cols, _ACQ_COL_SYNONYMS),
+        )
+        if c is not None
+    }
+    wide_hits = sum(
+        1
+        for col_name in cols
+        if col_name not in meta_used
+        and _parse_generic_analyte_header(
+            col_name, allow_bare_element=_column_has_numeric_data(df[col_name], decimal=decimal)
+        )
+        is not None
+    )
+    return wide_hits == 0
+
+
 def infer_generic_column_mapping(df: pd.DataFrame, *, decimal: str = ".") -> Dict[str, Any]:
     """
-    Infers metadata columns, analyte columns, and internal standard columns from a raw DataFrame.
+    Infers metadata columns, analyte columns, internal standard columns, and table layout
+    (``"wide"`` or ``"long"``) from a raw DataFrame.
     Bare element symbols (e.g., ``Cr``, ``Rh``) are matched only when column values are numeric.
     """
     cols = [str(c) for c in df.columns]
@@ -325,24 +405,27 @@ def infer_generic_column_mapping(df: pd.DataFrame, *, decimal: str = ".") -> Dic
     level_col = _match_column(cols, _LEVEL_COL_SYNONYMS)
     dilution_col = _match_column(cols, _DILUTION_COL_SYNONYMS)
     comment_col = _match_column(cols, _COMMENT_COL_SYNONYMS)
+    layout = "long" if is_long_format_table(df, decimal=decimal) else "wide"
 
     meta_used = {c for c in (sample_col, type_col, level_col, dilution_col, comment_col) if c is not None}
     analyte_cols: List[str] = []
     istd_cols: List[str] = []
-    for col_name in cols:
-        if col_name in meta_used:
-            continue
-        series = df[col_name]
-        has_num = _column_has_numeric_data(series, decimal=decimal)
-        parsed = _parse_generic_analyte_header(col_name, allow_bare_element=has_num)
-        if parsed is None:
-            continue
-        if parsed[3]:
-            istd_cols.append(col_name)
-        else:
-            analyte_cols.append(col_name)
+    if layout == "wide":
+        for col_name in cols:
+            if col_name in meta_used:
+                continue
+            series = df[col_name]
+            has_num = _column_has_numeric_data(series, decimal=decimal)
+            parsed = _parse_generic_analyte_header(col_name, allow_bare_element=has_num)
+            if parsed is None:
+                continue
+            if parsed[3]:
+                istd_cols.append(col_name)
+            else:
+                analyte_cols.append(col_name)
 
     return {
+        "layout": layout,
         "sample_col": sample_col,
         "type_col": type_col,
         "level_col": level_col,
@@ -386,6 +469,215 @@ def _classify_sample_type(raw_type: Optional[str]) -> SampleType:
     return SampleType.UNKNOWN
 
 
+def _to_float_safe(raw_val: Any, decimal: str = ".") -> Optional[float]:
+    if raw_val is None or pd.isna(raw_val):
+        return None
+    try:
+        if isinstance(raw_val, str):
+            txt = raw_val.strip()
+            if not txt:
+                return None
+            return float(txt.replace(",", ".") if decimal == "," else txt)
+        return float(raw_val)
+    except (ValueError, TypeError):
+        return None
+
+
+def _format_acq_dt(raw_dt: Any) -> Optional[str]:
+    if raw_dt is None or pd.isna(raw_dt):
+        return None
+    if hasattr(raw_dt, "isoformat"):
+        try:
+            return str(raw_dt.isoformat(sep=" ", timespec="seconds"))
+        except TypeError:
+            return str(raw_dt.isoformat())
+    txt = str(raw_dt).strip()
+    return txt if txt and txt.lower() != "nan" else None
+
+
+def _pair_istds(
+    batch: Batch,
+    quant_analytes: List[Analyte],
+    istd_analytes: List[Analyte],
+    is_mapping: Optional[Dict[str, str]] = None,
+) -> None:
+    for analyte in quant_analytes:
+        if is_mapping:
+            target = is_mapping.get(analyte.name) or is_mapping.get(analyte.element)
+            if target and target in batch.analytes:
+                batch.analyte_to_is[analyte.name] = target
+                continue
+        if istd_analytes:
+            same_gas = (
+                [i for i in istd_analytes if i.gas_mode and i.gas_mode.lower() == analyte.gas_mode.lower()]
+                if analyte.gas_mode
+                else []
+            )
+            candidates = same_gas if same_gas else istd_analytes
+            if analyte.mass > 0:
+                mass_istds = [i for i in candidates if i.mass > 0]
+                if mass_istds:
+                    nearest = min(mass_istds, key=lambda a: abs(a.mass - analyte.mass))
+                    batch.analyte_to_is[analyte.name] = nearest.name
+                    continue
+            batch.analyte_to_is[analyte.name] = candidates[0].name
+
+
+def _parse_long_format_counts(
+    df: pd.DataFrame,
+    *,
+    batch_name: str,
+    decimal: str = ".",
+    sample_col: Optional[str] = None,
+    type_col: Optional[str] = None,
+    dilution_col: Optional[str] = None,
+    level_col: Optional[str] = None,
+    comment_col: Optional[str] = None,
+    is_mapping: Optional[Dict[str, str]] = None,
+) -> Batch:
+    """Pivots a long-format ICP-OES/MS table (Sample × Element/Wavelength rows) into a Batch."""
+    cols = [str(c) for c in df.columns]
+    s_col = sample_col or _match_column(cols, _SAMPLE_COL_SYNONYMS)
+    a_col = _match_column(cols, _ANALYTE_LABEL_COL_SYNONYMS)
+    i_col = _match_column(cols, _INTENSITY_COL_SYNONYMS)
+    if not s_col or not a_col or not i_col:
+        raise ValueError(
+            f"Long-format table requires sample, analyte/element, and intensity columns. Available columns: {cols}"
+        )
+
+    t_col = type_col or _match_column(cols, _TYPE_COL_SYNONYMS)
+    d_col = dilution_col or _match_column(cols, _DILUTION_COL_SYNONYMS)
+    l_col = level_col or _match_column(cols, _LEVEL_COL_SYNONYMS)
+    c_col = comment_col or _match_column(cols, _COMMENT_COL_SYNONYMS)
+    rsd_col = _match_column(cols, _RSD_COL_SYNONYMS)
+    view_col = _match_column(cols, _VIEW_COL_SYNONYMS)
+    acq_col = _match_column(cols, _ACQ_COL_SYNONYMS)
+
+    batch = Batch(name=batch_name)
+
+    # First pass: collect distinct (raw_label, mode_txt) keys to disambiguate dual-view / multi-gas
+    raw_keys: List[Tuple[str, Optional[str]]] = []
+    seen_keys: set[Tuple[str, Optional[str]]] = set()
+    base_to_modes: Dict[str, set[str]] = {}
+    for _, row in df.iterrows():
+        raw_lbl = row[a_col]
+        if pd.isna(raw_lbl) or not str(raw_lbl).strip():
+            continue
+        lbl = str(raw_lbl).strip()
+        mode_val = (
+            str(row[view_col]).strip()
+            if (view_col and pd.notna(row[view_col]) and str(row[view_col]).strip())
+            else None
+        )
+        key = (lbl, mode_val)
+        if key not in seen_keys:
+            seen_keys.add(key)
+            raw_keys.append(key)
+        parsed = _parse_generic_analyte_header(lbl, allow_bare_element=True)
+        base_nm = parsed[0] if parsed else re.sub(r"[^A-Za-z0-9._]+", "_", lbl).strip("_")
+        if mode_val:
+            base_to_modes.setdefault(base_nm, set()).add(mode_val)
+
+    key_to_analyte_name: Dict[Tuple[str, Optional[str]], str] = {}
+    istd_analytes: List[Analyte] = []
+    quant_analytes: List[Analyte] = []
+    for lbl, mode_val in raw_keys:
+        parsed = _parse_generic_analyte_header(lbl, allow_bare_element=True)
+        if parsed:
+            base_nm, elem, mass, is_is, parsed_gas = parsed
+        else:
+            clean = re.sub(r"[^A-Za-z0-9._]+", "_", lbl).strip("_")
+            base_nm, elem, mass, is_is, parsed_gas = clean, clean, 0, False, None
+
+        view_mode: Optional[str] = None
+        gas_mode: Optional[str] = parsed_gas
+        if mode_val:
+            if mode_val.lower() in ("axial", "radial", "dual"):
+                view_mode = mode_val.capitalize()
+            else:
+                gas_mode = mode_val
+
+        needs_mode_suffix = bool(mode_val and len(base_to_modes.get(base_nm, set())) > 1)
+        clean_mode = re.sub(r"\s+", "", mode_val) if mode_val else ""
+        final_name = f"{base_nm}_{clean_mode}" if (needs_mode_suffix and clean_mode) else base_nm
+        if final_name in batch.analytes:
+            suffix = 2
+            while f"{final_name}_{suffix}" in batch.analytes:
+                suffix += 1
+            final_name = f"{final_name}_{suffix}"
+
+        analyte = Analyte(
+            name=final_name,
+            element=elem,
+            mass=mass,
+            is_internal_standard=is_is,
+            gas_mode=gas_mode,
+            view_mode=view_mode,
+            raw_name=f"{lbl} ({mode_val})" if mode_val else lbl,
+        )
+        batch.add_analyte(analyte)
+        key_to_analyte_name[(lbl, mode_val)] = final_name
+        if is_is:
+            istd_analytes.append(analyte)
+        else:
+            quant_analytes.append(analyte)
+
+    if not batch.analytes:
+        raise ValueError(f"No analyte rows detected in long-format column '{a_col}'.")
+
+    _pair_istds(batch, quant_analytes, istd_analytes, is_mapping=is_mapping)
+
+    # Second pass: build Sample objects preserving sequence order (start new injection if analyte repeats)
+    current_by_name: Dict[str, Sample] = {}
+    occ_count: Dict[str, int] = {}
+    for _, row in df.iterrows():
+        raw_sid = row[s_col]
+        raw_lbl = row[a_col]
+        if pd.isna(raw_sid) or not str(raw_sid).strip() or pd.isna(raw_lbl) or not str(raw_lbl).strip():
+            continue
+        sname = str(raw_sid).strip()
+        lbl = str(raw_lbl).strip()
+        mode_val = (
+            str(row[view_col]).strip()
+            if (view_col and pd.notna(row[view_col]) and str(row[view_col]).strip())
+            else None
+        )
+        aname = key_to_analyte_name.get((lbl, mode_val))
+        if aname is None:
+            continue
+
+        sample = current_by_name.get(sname)
+        if sample is None or aname in sample.raw_intensities:
+            occ_count[sname] = occ_count.get(sname, 0) + 1
+            sid = sname if occ_count[sname] == 1 else f"{sname}_{occ_count[sname]}"
+            stype = _classify_sample_type(str(row[t_col]) if t_col and pd.notna(row[t_col]) else None)
+            dil_val = _to_float_safe(row[d_col], decimal=decimal) if d_col else None
+            dil_factor = dil_val if (dil_val is not None and dil_val > 0.0) else 1.0
+            lvl_val = _to_float_safe(row[l_col], decimal=decimal) if l_col else None
+            comment = str(row[c_col]).strip() if c_col and pd.notna(row[c_col]) else None
+            acq_dt = _format_acq_dt(row[acq_col]) if acq_col else None
+            sample = Sample(
+                sample_id=sid,
+                sample_type=stype,
+                sample_name=sname,
+                comment=comment,
+                level=lvl_val,
+                acq_datetime=acq_dt,
+                dilution_factor=dil_factor,
+            )
+            batch.add_sample(sample)
+            current_by_name[sname] = sample
+
+        cps_val = _to_float_safe(row[i_col], decimal=decimal)
+        sample.raw_intensities[aname] = max(0.0, cps_val if cps_val is not None else 0.0)
+        if rsd_col:
+            rsd_val = _to_float_safe(row[rsd_col], decimal=decimal)
+            if rsd_val is not None:
+                sample.raw_rsds[aname] = max(0.0, rsd_val)
+
+    return batch
+
+
 def parse_generic_counts(
     source: Union[FileSource, pd.DataFrame],
     *,
@@ -403,10 +695,11 @@ def parse_generic_counts(
     analyte_cols: Optional[List[str]] = None,
     istd_cols: Optional[List[str]] = None,
     is_mapping: Optional[Dict[str, str]] = None,
+    layout: Literal["auto", "wide", "long"] = "auto",
 ) -> Batch:
     """
     Parses a vendor-neutral ICP-MS or ICP-OES CSV/TSV/Excel table (or DataFrame)
-    into a Batch with automatic metadata detection and optional explicit column overrides.
+    into a Batch with automatic wide/long layout detection and optional column overrides.
     """
     resolved_name = filename or ""
     if isinstance(source, pd.DataFrame):
@@ -429,6 +722,24 @@ def parse_generic_counts(
     cols = [str(c) for c in df.columns]
     df.columns = cols
 
+    default_batch_name = batch_name or (Path(resolved_name).stem if resolved_name else "Generic_Batch")
+
+    use_long = layout == "long" or (
+        layout == "auto" and analyte_cols is None and istd_cols is None and is_long_format_table(df, decimal=decimal)
+    )
+    if use_long:
+        return _parse_long_format_counts(
+            df,
+            batch_name=default_batch_name,
+            decimal=decimal,
+            sample_col=sample_col,
+            type_col=type_col,
+            dilution_col=dilution_col,
+            level_col=level_col,
+            comment_col=comment_col,
+            is_mapping=is_mapping,
+        )
+
     s_col = sample_col or _match_column(cols, _SAMPLE_COL_SYNONYMS)
     if not s_col or s_col not in df.columns:
         raise ValueError(f"Could not identify a sample name column. Available columns: {cols}")
@@ -437,10 +748,10 @@ def parse_generic_counts(
     d_col = dilution_col or _match_column(cols, _DILUTION_COL_SYNONYMS)
     l_col = level_col or _match_column(cols, _LEVEL_COL_SYNONYMS)
     c_col = comment_col or _match_column(cols, _COMMENT_COL_SYNONYMS)
+    acq_col = _match_column(cols, _ACQ_COL_SYNONYMS)
 
-    meta_used = {c for c in (s_col, t_col, d_col, l_col, c_col) if c is not None}
+    meta_used = {c for c in (s_col, t_col, d_col, l_col, c_col, acq_col) if c is not None}
 
-    default_batch_name = batch_name or (Path(resolved_name).stem if resolved_name else "Generic_Batch")
     batch = Batch(name=default_batch_name)
 
     # Identify analytes and internal standards
@@ -553,6 +864,7 @@ def parse_generic_counts(
                 pass
 
         comment = str(row[c_col]).strip() if c_col and pd.notna(row[c_col]) else None
+        acq_dt = _format_acq_dt(row[acq_col]) if acq_col else None
 
         sample = Sample(
             sample_id=sample_id,
@@ -560,6 +872,7 @@ def parse_generic_counts(
             sample_name=sample_name,
             comment=comment,
             level=level_val,
+            acq_datetime=acq_dt,
             dilution_factor=dil_factor,
         )
 

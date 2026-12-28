@@ -101,7 +101,7 @@ Roadmap for evolving **icptools** from a script-first ICP-MS/ICP-OES processing 
   - *Depends on:* PR 6.1
   - *Scope:* `QC`/`SPIKE` target editor in Tab 4; job/`prep_group` and analyte-subset filter in Tab 5; `SampleMatrix.FILM` (total mass `µg`), `% solids`, and `client_name` in `prep.py`; merge-mode `StandardMix` for piecewise calibration (e.g., Hg); *"Set LoQ = lowest std"* and bulk prep toolbar in Tab 1.
 
-- [ ] **PR 6.3 — P2: ICP-MS / ICP-OES Analytical Depth**
+- [x] **PR 6.3 — P2: ICP-MS / ICP-OES Analytical Depth**
   - *Depends on:* PR 6.2
   - *Scope:* Long-format ICP-OES CSV/Excel parser; multi-isotope / multi-wavelength interference comparison and preferred-line selector; capture `Acq. Date-Time` and non-destructive `Rjct`; log–log curve toggle and unknown sample overlay in Tab 3.
 

@@ -299,3 +299,40 @@ def test_prep_parser_client_name_percent_solids_film_and_dup_spike() -> None:
     s_ms = batch.get_sample("SLUDGE_1_MS")
     assert s_ms.sample_type == SampleType.SPIKE
     assert s_ms.parent_sample_id == "SLUDGE_1"
+
+
+def test_long_format_icpoes_csv_autodetect_and_pivot() -> None:
+    from icptools import is_long_format_table
+
+    long_csv = (
+        "Sample Label,Type,Element Label,View,Intensity (c/s),%RSD,Dilution,Acq. Date-Time\n"
+        "BLK,Blank,Fe 238.204,Axial,50.0,1.2,1,2026-06-15 10:00:00\n"
+        "BLK,Blank,Fe 259.940,Radial,20.0,1.5,1,2026-06-15 10:00:00\n"
+        "BLK,Blank,Y 371.029 (ISTD),Axial,50000.0,0.8,1,2026-06-15 10:00:00\n"
+        "STD1,Standard,Fe 238.204,Axial,5050.0,0.9,1,2026-06-15 10:05:00\n"
+        "STD1,Standard,Fe 259.940,Radial,2020.0,1.1,1,2026-06-15 10:05:00\n"
+        "STD1,Standard,Y 371.029 (ISTD),Axial,49800.0,0.7,1,2026-06-15 10:05:00\n"
+        "ORE_1,Sample,Fe 238.204,Axial,2550.0,1.4,10,2026-06-15 10:10:00\n"
+        "ORE_1,Sample,Fe 259.940,Radial,1020.0,1.3,10,2026-06-15 10:10:00\n"
+        "ORE_1,Sample,Y 371.029 (ISTD),Axial,49500.0,0.9,10,2026-06-15 10:10:00\n"
+    ).encode("utf-8")
+
+    raw_df = pd.read_csv(io.BytesIO(long_csv))
+    assert is_long_format_table(raw_df) is True
+    assert infer_generic_column_mapping(raw_df)["layout"] == "long"
+
+    batch = parse_generic_counts(long_csv, filename="oes_long.csv")
+    assert "Fe_238.204" in batch.analytes
+    assert "Fe_259.940" in batch.analytes
+    assert "Y_371.029" in batch.analytes
+    assert batch.analytes["Y_371.029"].is_internal_standard is True
+    assert batch.analytes["Fe_238.204"].view_mode == "Axial"
+    assert batch.analytes["Fe_259.940"].view_mode == "Radial"
+    assert batch.analyte_to_is["Fe_238.204"] == "Y_371.029"
+
+    s_ore = batch.get_sample("ORE_1")
+    assert s_ore is not None
+    assert s_ore.dilution_factor == pytest.approx(10.0)
+    assert s_ore.acq_datetime == "2026-06-15 10:10:00"
+    assert s_ore.raw_intensities["Fe_238.204"] == pytest.approx(2550.0)
+    assert s_ore.raw_rsds["Fe_238.204"] == pytest.approx(1.4)

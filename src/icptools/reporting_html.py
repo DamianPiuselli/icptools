@@ -88,6 +88,9 @@ def build_calibration_figure(
     max_re_pct: float = 15.0,
     *,
     streamlit_theme: bool = False,
+    log_scale: bool = False,
+    show_unknowns: bool = False,
+    batch: Optional[Batch] = None,
 ) -> go.Figure:
     """Builds a 2-row Plotly figure showing the calibration curve and %RE residuals for one analyte."""
     model = processor.calibration_models.get(analyte)
@@ -110,8 +113,29 @@ def build_calibration_figure(
 
     x_arr = np.array(model.x_values, dtype=float)
     y_arr = np.array(model.y_values, dtype=float)
-    x_line = np.linspace(0.0, max(float(np.max(x_arr)), 1.0), 80)
-    y_line = model.slope * x_line + model.intercept
+    std_labels = list(model.standard_ids)
+    if log_scale:
+        pos_mask = (x_arr > 0.0) & (y_arr > 0.0)
+        x_plot = x_arr[pos_mask]
+        y_plot = y_arr[pos_mask]
+        std_labels_plot = [sid for sid, ok in zip(std_labels, pos_mask.tolist(), strict=True) if ok]
+        if len(x_plot) > 0:
+            x_min_pos = float(np.min(x_plot))
+            x_max_pos = max(float(np.max(x_plot)), x_min_pos * 1.1)
+            x_grid = np.geomspace(x_min_pos, x_max_pos, 80)
+            y_grid = model.slope * x_grid + model.intercept
+            valid_line = y_grid > 0.0
+            x_line = x_grid[valid_line]
+            y_line = y_grid[valid_line]
+        else:
+            x_line = np.array([], dtype=float)
+            y_line = np.array([], dtype=float)
+    else:
+        x_plot = x_arr
+        y_plot = y_arr
+        std_labels_plot = std_labels
+        x_line = np.linspace(0.0, max(float(np.max(x_arr)), 1.0), 80)
+        y_line = model.slope * x_line + model.intercept
 
     fig.add_trace(
         go.Scatter(
@@ -126,11 +150,11 @@ def build_calibration_figure(
     )
     fig.add_trace(
         go.Scatter(
-            x=x_arr,
-            y=y_arr,
+            x=x_plot,
+            y=y_plot,
             mode="markers",
             name="Standards",
-            text=model.standard_ids,
+            text=std_labels_plot,
             hovertemplate="Std: %{text}<br>Nom: %{x:.3f} µg/L<br>Ratio: %{y:.5f}<extra></extra>",
             marker=dict(color="#059669", size=8, line=dict(color="#FFFFFF", width=1)),
         ),
@@ -138,12 +162,49 @@ def build_calibration_figure(
         col=1,
     )
 
+    if show_unknowns:
+        src_batch = batch or processor.batch
+        unk_x: List[float] = []
+        unk_y: List[float] = []
+        unk_lbl: List[str] = []
+        unk_clr: List[str] = []
+        for s in src_batch.samples:
+            if s.excluded or s.sample_type != SampleType.UNKNOWN:
+                continue
+            if analyte not in s.instrument_concentrations or analyte not in s.is_corrected_intensities:
+                continue
+            c_val = float(s.instrument_concentrations[analyte])
+            r_val = float(s.is_corrected_intensities[analyte])
+            if np.isnan(c_val) or np.isnan(r_val):
+                continue
+            if log_scale and (c_val <= 0.0 or r_val <= 0.0):
+                continue
+            unk_x.append(c_val)
+            unk_y.append(r_val)
+            unk_lbl.append(s.display_name)
+            is_over = bool(model.max_std_conc > 0.0 and c_val > model.max_std_conc)
+            unk_clr.append("#D97706" if is_over else "#7C3AED")
+        if unk_x:
+            fig.add_trace(
+                go.Scatter(
+                    x=unk_x,
+                    y=unk_y,
+                    mode="markers",
+                    name="Unknowns",
+                    text=unk_lbl,
+                    hovertemplate="Sample: %{text}<br>Calc: %{x:.3f} µg/L<br>Ratio: %{y:.5f}<extra>Unknown</extra>",
+                    marker=dict(symbol="diamond", color=unk_clr, size=8, line=dict(color="#FFFFFF", width=1)),
+                ),
+                row=1,
+                col=1,
+            )
+
     re_x: List[float] = []
     re_y: List[float] = []
     re_labels: List[str] = []
     for sid, x_val in zip(model.standard_ids, model.x_values, strict=True):
         re_val = model.pct_re.get(sid)
-        if re_val is not None:
+        if re_val is not None and (not log_scale or x_val > 0.0):
             re_x.append(x_val)
             re_y.append(re_val)
             re_labels.append(sid)
@@ -168,11 +229,16 @@ def build_calibration_figure(
             col=1,
         )
 
+    if log_scale:
+        fig.update_xaxes(type="log", row=1, col=1)
+        fig.update_yaxes(type="log", row=1, col=1)
+        fig.update_xaxes(type="log", row=2, col=1)
+
     fig.update_yaxes(title_text="IS Ratio", row=1, col=1)
     fig.update_yaxes(title_text="%RE", row=2, col=1)
     fig.update_xaxes(title_text="Nominal Conc (µg/L)", row=2, col=1)
     _apply_theme(fig, f"{analyte} Calibration & Residuals", height=410, streamlit_theme=streamlit_theme)
-    fig.update_layout(showlegend=False, margin=dict(l=60, r=24, t=58, b=48))
+    fig.update_layout(showlegend=show_unknowns, margin=dict(l=60, r=24, t=58, b=48))
     return fig
 
 
@@ -205,7 +271,9 @@ def build_istd_stability_figure(
     fig.add_hline(y=is_high, line_dash="dash", line_color="#D97706", line_width=1)
 
     seq_idx = list(range(1, len(active_samples) + 1))
-    labels = [s.display_name for s in active_samples]
+    labels = [
+        f"{s.display_name}<br>Acq: {s.acq_datetime}" if s.acq_datetime else s.display_name for s in active_samples
+    ]
     for i, is_name in enumerate(istd_names):
         vals = [s.is_recovery.get(is_name, np.nan) for s in active_samples]
         fig.add_trace(
@@ -227,6 +295,50 @@ def build_istd_stability_figure(
         fig,
         "Internal Standard % Recovery vs. Sequence Order",
         height=360,
+        streamlit_theme=streamlit_theme,
+    )
+
+
+def build_line_comparison_figure(
+    batch: Batch,
+    element: str,
+    *,
+    streamlit_theme: bool = False,
+) -> go.Figure:
+    """Grouped bar chart comparing calibrated concentrations across multiple isotopes/wavelengths of ``element``."""
+    lines = [
+        name
+        for name, a in batch.analytes.items()
+        if not a.is_internal_standard and a.element.lower() == element.lower()
+    ]
+    unknowns = [s for s in batch.samples if not s.excluded and s.sample_type == SampleType.UNKNOWN]
+    fig = go.Figure()
+    if len(lines) < 2 or not unknowns:
+        fig.add_annotation(
+            text=f"Need ≥ 2 lines and active unknown samples to compare {element}",
+            showarrow=False,
+            font=dict(size=13),
+        )
+        return _apply_theme(fig, f"{element} Multi-Line Comparison", height=320, streamlit_theme=streamlit_theme)
+
+    x_labels = [s.display_name for s in unknowns]
+    for idx, line in enumerate(lines):
+        y_vals = [float(s.instrument_concentrations.get(line, np.nan)) for s in unknowns]
+        fig.add_trace(
+            go.Bar(
+                x=x_labels,
+                y=y_vals,
+                name=line,
+                marker_color=_PALETTE[idx % len(_PALETTE)],
+                hovertemplate="%{x}<br>" + line + ": %{y:.3f} µg/L<extra></extra>",
+            )
+        )
+    fig.update_layout(barmode="group")
+    fig.update_yaxes(title_text="Instrument Conc (µg/L)")
+    return _apply_theme(
+        fig,
+        f"{element} Isotope / Wavelength Comparison",
+        height=340,
         streamlit_theme=streamlit_theme,
     )
 

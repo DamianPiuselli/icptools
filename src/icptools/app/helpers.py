@@ -748,24 +748,26 @@ def extract_generic_column_roles_from_df(edited_df: pd.DataFrame) -> Tuple[List[
 
 def build_samples_editor_df(batch: Batch) -> pd.DataFrame:
     """Returns a PyArrow/WASM-safe DataFrame for interactive sample metadata editing."""
+    has_acq = any(s.acq_datetime for s in batch.samples)
     rows: List[Dict[str, Any]] = []
     for s in batch.samples:
-        rows.append(
-            {
-                "Excluded": bool(s.excluded),
-                "Sample ID": str(s.sample_id),
-                "Client Name": str(s.client_name or ""),
-                "Type": str(s.sample_type.value),
-                "Level": float(s.level) if s.level is not None else None,
-                "Matrix": str(s.matrix.value),
-                "Prep Group": str(s.prep_group or ""),
-                "Mass (g)": float(s.mass),
-                "% Humidity": float(s.percent_humidity),
-                "Vol (mL)": float(s.final_volume),
-                "DF": float(s.dilution_factor),
-                "Parent ID": str(s.parent_sample_id or ""),
-            }
-        )
+        row: Dict[str, Any] = {
+            "Excluded": bool(s.excluded),
+            "Sample ID": str(s.sample_id),
+            "Client Name": str(s.client_name or ""),
+            "Type": str(s.sample_type.value),
+            "Level": float(s.level) if s.level is not None else None,
+            "Matrix": str(s.matrix.value),
+            "Prep Group": str(s.prep_group or ""),
+            "Mass (g)": float(s.mass),
+            "% Humidity": float(s.percent_humidity),
+            "Vol (mL)": float(s.final_volume),
+            "DF": float(s.dilution_factor),
+            "Parent ID": str(s.parent_sample_id or ""),
+        }
+        if has_acq:
+            row["Acq. Date-Time"] = str(s.acq_datetime or "")
+        rows.append(row)
     return pd.DataFrame(rows)
 
 
@@ -1074,6 +1076,82 @@ def merge_qc_targets_into_overrides(
         if sid in spike_by_sid:
             ov.spike_concentrations = {a: float(v) for a, v in spike_by_sid[sid].items()}
     return list(by_sid.values())
+
+
+def get_multiline_elements(batch: Batch) -> Dict[str, List[str]]:
+    """Returns ``{element: [analyte_names...]}`` for elements with ≥ 2 quantitative isotopes/wavelengths."""
+    by_elem: Dict[str, List[str]] = {}
+    for name, a in batch.analytes.items():
+        if a.is_internal_standard:
+            continue
+        by_elem.setdefault(a.element, []).append(name)
+    return {elem: lines for elem, lines in by_elem.items() if len(lines) >= 2}
+
+
+def build_line_comparison_df(
+    batch: Batch,
+    processor: Processor,
+    *,
+    max_diff_pct: float = 15.0,
+) -> pd.DataFrame:
+    """Compares calibrated concentrations across multiple isotopes/wavelengths per element to spot interferences."""
+    del processor
+    multiline = get_multiline_elements(batch)
+    cols = [
+        "Element",
+        "Sample",
+        "Lines",
+        "Min Conc (ug/L)",
+        "Max Conc (ug/L)",
+        "Max %Diff",
+        "Status",
+        "Line Values (ug/L)",
+    ]
+    if not multiline:
+        return pd.DataFrame(columns=cols)
+
+    unknowns = [s for s in batch.samples if not s.excluded and s.sample_type == SampleType.UNKNOWN]
+    rows: List[Dict[str, Any]] = []
+    for elem, lines in multiline.items():
+        for s in unknowns:
+            vals = [
+                (line, float(s.instrument_concentrations[line]))
+                for line in lines
+                if line in s.instrument_concentrations and not np.isnan(s.instrument_concentrations[line])
+            ]
+            pos_vals = [(line, v) for line, v in vals if v > 0.0]
+            if len(pos_vals) < 2:
+                continue
+            nums = [v for _, v in pos_vals]
+            c_min = min(nums)
+            c_max = max(nums)
+            mean_c = (c_min + c_max) / 2.0
+            pct_diff = ((c_max - c_min) / mean_c) * 100.0 if mean_c > 0.0 else 0.0
+            rows.append(
+                {
+                    "Element": elem,
+                    "Sample": s.display_name,
+                    "Lines": ", ".join(lines),
+                    "Min Conc (ug/L)": round(c_min, 3),
+                    "Max Conc (ug/L)": round(c_max, 3),
+                    "Max %Diff": round(pct_diff, 1),
+                    "Status": "INTERFERENCE?" if pct_diff > max_diff_pct else "OK",
+                    "Line Values (ug/L)": " | ".join(f"{ln}: {v:.2f}" for ln, v in pos_vals),
+                }
+            )
+    return pd.DataFrame(rows, columns=cols)
+
+
+def apply_preferred_lines(batch: Batch, preferred_by_element: Dict[str, str]) -> List[str]:
+    """Returns ordered quantitative analytes keeping all single-line elements plus chosen preferred lines."""
+    selected: List[str] = []
+    for name, a in batch.analytes.items():
+        if a.is_internal_standard:
+            continue
+        pref = preferred_by_element.get(a.element)
+        if pref is None or pref == name:
+            selected.append(name)
+    return selected
 
 
 def resolve_scoped_sample_ids(

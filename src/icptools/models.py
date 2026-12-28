@@ -26,6 +26,7 @@ class Analyte:
     mass: int  # e.g., 208
     is_internal_standard: bool = False
     gas_mode: Optional[str] = None  # e.g., 'He', 'No Gas'
+    view_mode: Optional[str] = None  # e.g., 'Axial', 'Radial' (ICP-OES)
     raw_name: Optional[str] = None  # Original column name from instrument export
 
 
@@ -88,6 +89,7 @@ class Sample:
     data_file: Optional[str] = None
     comment: Optional[str] = None
     level: Optional[float] = None
+    acq_datetime: Optional[str] = None
 
     # Non-destructive exclusions & client display mapping
     excluded: bool = False

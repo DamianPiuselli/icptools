@@ -565,3 +565,58 @@ def test_apply_sample_prep_excel_and_csv(tmp_path):
 
     assert mb.sample_type == SampleType.METHOD_BLANK
     assert mb.prep_group == "LOTE_01"
+
+
+def test_parse_agilent_acq_datetime_non_destructive_rjct_and_sheet_fallback(tmp_path):
+    """Verify Acq. Date-Time capture, non-destructive Rjct=True import, and non-'Sheet1' fallback."""
+    import pandas as pd
+
+    excel_file = tmp_path / "hoja1_rjct.xlsx"
+    headers = [
+        "Sample",
+        "Unnamed: 1",
+        "Unnamed: 2",
+        "Unnamed: 3",
+        "Unnamed: 4",
+        "Unnamed: 5",
+        "Unnamed: 6",
+        "52  Cr  [ He ] ",
+        "Unnamed: 8",
+        "45  Sc ( ISTD )  [ He ] ",
+        "Unnamed: 10",
+    ]
+    row0 = [
+        None,
+        "Rjct",
+        "Data File",
+        "Acq. Date-Time",
+        "Type",
+        "Level",
+        "Sample Name",
+        "CPS",
+        "CPS RSD",
+        "CPS",
+        "CPS RSD",
+    ]
+    row1 = [None, False, "001CALB.d", "2026-06-15 09:15:00", "CalBlk", 1.0, "S0", 100.0, 1.0, 50000.0, 1.0]
+    row2 = [None, True, "002RJCT.d", "2026-06-15 09:18:30", "Sample", None, "BAD_INJ", 99999.0, 15.0, 10000.0, 10.0]
+    row3 = [None, False, "003SMPL.d", "2026-06-15 09:22:00", "Sample", None, "GOOD_1", 2500.0, 1.2, 50000.0, 0.9]
+
+    df = pd.DataFrame([row0, row1, row2, row3], columns=headers)
+    with pd.ExcelWriter(excel_file, engine="openpyxl") as writer:
+        df.to_excel(writer, sheet_name="Hoja1", index=False)
+
+    # Default sheet_name="Sheet1" gracefully falls back to sheet 0 ("Hoja1")
+    batch = parse_agilent_counts(excel_file)
+    assert len(batch.samples) == 3
+
+    s_bad = batch.get_sample("BAD_INJ")
+    assert s_bad is not None
+    assert s_bad.excluded is True
+    assert s_bad.exclusion_reason == "Rejected in MassHunter"
+    assert s_bad.acq_datetime == "2026-06-15 09:18:30"
+
+    s_good = batch.get_sample("GOOD_1")
+    assert s_good is not None
+    assert s_good.excluded is False
+    assert s_good.acq_datetime == "2026-06-15 09:22:00"

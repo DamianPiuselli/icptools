@@ -61,6 +61,15 @@ FIELD_HELP: Dict[str, str] = {
     "report_prep_groups": (
         "Filter client exports to one or more digestion/client prep groups (leave blank to include all active groups)."
     ),
+    "log_scale": "Plot positive calibration standards and fitted line on log–log axes to inspect multi-decade low ends.",
+    "show_unknowns": "Overlay calibrated unknown samples (diamonds; amber if over-range) on the calibration curve.",
+    "multiline_comparison": (
+        "Compare multiple isotopes/gas modes (ICP-MS) or emission wavelengths/views (ICP-OES) for the same element "
+        "to spot spectral or polyatomic interferences, then lock in the preferred reporting line."
+    ),
+    "long_format": (
+        "Long-format ICP-OES/MS exports (one row per Sample × Element/Wavelength) are automatically pivoted into a Batch."
+    ),
     "offline_html": "Embed Plotly JS directly inside the HTML file (~4 MB larger, works completely offline).",
     "audit_notes": "Free-text justification for exclusions, overrides, or QC notes saved inside recipe.toml and HTML reports.",
 }
