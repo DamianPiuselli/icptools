@@ -310,7 +310,7 @@
             <div class="kpi-card">
                 <div class="kpi-label">Calibration R² Pass</div>
                 <div class="kpi-value">{{ kpis.cal_pass }}/{{ kpis.n_analytes }}</div>
-                <div class="kpi-sub">Threshold R² ≥ 0.995</div>
+                <div class="kpi-sub">Threshold R² ≥ {{ "%.3f"|format(min_r2) }}</div>
             </div>
             <div class="kpi-card">
                 <div class="kpi-label">QA/QC Pass Rate</div>

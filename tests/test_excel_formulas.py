@@ -571,29 +571,9 @@ def test_excel_formulas_piecewise_calibration(tmp_path):
 
 def _evaluate_with_libreoffice(xlsx_path: Path) -> openpyxl.Workbook:
     """Evaluates formulas in an Excel file using headless LibreOffice."""
-    import shutil
-    import subprocess
+    from tests.lo_helper import evaluate_workbook_with_libreoffice
 
-    if not shutil.which("libreoffice"):
-        pytest.skip("libreoffice not available for headless formula evaluation")
-
-    td = xlsx_path.parent / f"eval_{xlsx_path.stem}"
-    td.mkdir(exist_ok=True)
-    ods_path = td / (xlsx_path.stem + ".ods")
-
-    subprocess.run(
-        ["libreoffice", "--headless", "--convert-to", "ods", "--outdir", str(td), str(xlsx_path)],
-        check=True,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
-    subprocess.run(
-        ["libreoffice", "--headless", "--convert-to", "xlsx", str(ods_path), "--outdir", str(td)],
-        check=True,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
-    return openpyxl.load_workbook(td / xlsx_path.name, data_only=True)
+    return evaluate_workbook_with_libreoffice(xlsx_path)
 
 
 def test_sample_invariants_validation():

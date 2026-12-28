@@ -3,7 +3,6 @@
 import json
 import math
 import shutil
-import subprocess
 from pathlib import Path
 from typing import Any, Dict, List
 
@@ -27,6 +26,7 @@ from icptools import (
     parse_agilent_counts,
 )
 from icptools.synthetic import generate_synthetic_batch
+from tests.lo_helper import evaluate_workbook_with_libreoffice as _evaluate_with_libreoffice
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 ENV_WATER_DIR = REPO_ROOT / "examples" / "environmental_water_study"
@@ -305,25 +305,6 @@ def _assert_no_excel_errors(wb: openpyxl.Workbook, label: str) -> None:
                 val_str = str(cell_val or "")
                 for token in EXCEL_ERROR_TOKENS:
                     assert token not in val_str, f"{label} [{ws.title}!R{r_idx}C{c_idx}] contains {token}: {val_str!r}"
-
-
-def _evaluate_with_libreoffice(xlsx_path: Path) -> openpyxl.Workbook:
-    td = xlsx_path.parent / f"eval_{xlsx_path.stem}"
-    td.mkdir(exist_ok=True)
-    ods_path = td / f"{xlsx_path.stem}.ods"
-    subprocess.run(
-        ["libreoffice", "--headless", "--convert-to", "ods", "--outdir", str(td), str(xlsx_path)],
-        check=True,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
-    subprocess.run(
-        ["libreoffice", "--headless", "--convert-to", "xlsx", str(ods_path), "--outdir", str(td)],
-        check=True,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
-    return openpyxl.load_workbook(td / xlsx_path.name, data_only=True)
 
 
 def generate_snapshots() -> Dict[str, Any]:

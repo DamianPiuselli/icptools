@@ -101,3 +101,24 @@ def test_tab0_generic_column_mapping_editor_renders() -> None:
     assert not at.exception
     btn_keys = {b.key for b in at.button if b.key}
     assert {"btn_apply_col_map", "btn_reset_col_map"} <= btn_keys
+
+
+@pytest.mark.slow
+def test_tab3_istd_none_option_and_tab5_loq_nonce_sync() -> None:
+    at = AppTest.from_file(APP_PATH, default_timeout=30)
+    at.run()
+    at.button(key="hero_demo_soil").click().run()
+    assert not at.exception
+
+    # Tab 3: Internal standard selectbox includes "(None)"
+    at.session_state["active_tab"] = TAB_LABELS[3]
+    at.run()
+    assert not at.exception
+    is_boxes = [sb for sb in at.selectbox if sb.label.startswith("Internal standard for ")]
+    assert is_boxes and "(None)" in is_boxes[0].options
+
+    # Tab 5: LoQ editor uses dynamic nonce key and syncs cleanly
+    at.session_state["active_tab"] = TAB_LABELS[5]
+    at.run()
+    assert not at.exception
+    assert int(at.session_state["loq_editor_nonce"]) >= 1

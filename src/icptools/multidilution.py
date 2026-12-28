@@ -5,13 +5,13 @@ Supports N-dilution levels and automatic selection of the best dilution factor p
 
 import io
 from pathlib import Path
-from typing import BinaryIO, Dict, List, Optional, Union
+from typing import Any, BinaryIO, Dict, List, Optional, Tuple, Union
 
 import openpyxl
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 
-from .models import Batch, Sample, SampleType
+from .models import Batch, Sample, SampleMatrix, SampleType
 from .reporting import _get_loq_format_and_decimals, _write_qc_worksheet, export_excel_formula_report
 
 
@@ -68,21 +68,37 @@ def select_optimal_dilution(
     return candidates[-1]
 
 
+def _unit_scale_expr(from_unit: str, to_unit: str) -> str:
+    """Returns a numeric Excel multiplier/divisor suffix converting ``from_unit`` to ``to_unit``."""
+    src = from_unit.strip().lower()
+    dst = to_unit.strip().lower()
+    if src == dst:
+        return ""
+    if src == "mg/l" and dst == "ug/l":
+        return "*1000"
+    if src == "ug/l" and dst == "mg/l":
+        return "/1000"
+    return ""
+
+
 def export_multidilution_report(
     batch: Batch,
     output_path: Union[str, Path, BinaryIO],
     dilution_groups: Optional[Dict[str, List[str]]] = None,
     instrument_loqs: Optional[Dict[str, float]] = None,
     units: Optional[Dict[str, str]] = None,
+    unit: Optional[str] = None,
     weighting: Optional[str] = None,
     report_title: Optional[str] = None,
     include_qc_sheet: bool = False,
+    qc_limits: Optional[Any] = None,
 ) -> Union[Path, BinaryIO]:
     """
     Exports an auditable multi-sheet Excel report for batches measured across N dilution levels:
-    - Creates one auditable Agilent sheet for each distinct dilution level (e.g. 'Dilucion 1x', 'Dilucion 100x').
+    - Creates one auditable Agilent sheet for each distinct dilution level (e.g. 'DF_1x', 'DF_100x').
     - Creates a 'Reporte Unificado' client sheet linking dynamically to the appropriate tab per analyte.
     """
+    del dilution_groups  # retained for signature compatibility
     is_stream = not isinstance(output_path, (str, Path))
     out_file: Optional[Path] = None
     if isinstance(output_path, (str, Path)):
@@ -93,14 +109,21 @@ def export_multidilution_report(
 
     # Identify all distinct dilution factors among non-excluded unknown samples
     unknown_samples = [
-        s
-        for s in batch.samples
-        if not getattr(s, "excluded", False)
-        and s.sample_type in (SampleType.UNKNOWN, SampleType.QC, SampleType.METHOD_BLANK)
+        s for s in batch.samples if not getattr(s, "excluded", False) and s.sample_type == SampleType.UNKNOWN
     ]
-    distinct_dfs = sorted(list(set(s.dilution_factor for s in unknown_samples if s.sample_type == SampleType.UNKNOWN)))
+    distinct_dfs = sorted(list({s.dilution_factor for s in unknown_samples}))
     if not distinct_dfs:
         distinct_dfs = [1.0]
+
+    has_solid = any(s.matrix == SampleMatrix.SOLID for s in unknown_samples)
+    default_batch_unit = unit or ("mg/kg" if has_solid else "ug/L")
+
+    # Resolve uniform unit per DF sheet (explicit per-DF override -> explicit unit -> batch matrix default)
+    sheet_units: Dict[float, str] = {}
+    for df_factor in distinct_dfs:
+        df_key_raw = str(df_factor)
+        df_key_int = str(int(df_factor)) if float(df_factor).is_integer() else df_key_raw
+        sheet_units[df_factor] = unit_map.get(df_key_raw) or unit_map.get(df_key_int) or default_batch_unit
 
     # Determine calibration maximum standard concentration per analyte
     max_standards = {}
@@ -109,7 +132,6 @@ def export_multidilution_report(
         max_standards[a] = max(knowns) if knowns else 100.0
 
     wb = openpyxl.Workbook()
-    # remove default empty sheet later or use it as first
     wb.remove(wb.active)
 
     dil_sheets_meta: Dict[float, dict] = {}
@@ -126,15 +148,12 @@ def export_multidilution_report(
             )
         ]
 
-        # Determine default unit for this dilution level
-        default_unit = unit_map.get(str(df_factor), "mg/L" if df_factor > 10.0 else "ug/L")
-
         wb, meta = export_excel_formula_report(
             batch=batch,
             samples=samples_at_df,
             sheet_title=tab_name,
             report_title=f"{report_title or batch.name} - Dilución {df_factor}x",
-            unit=default_unit,
+            unit=sheet_units[df_factor],
             weighting=weighting,
             instrument_loqs=loq_dict,
             workbook=wb,
@@ -168,12 +187,10 @@ def export_multidilution_report(
         value=f"Batch: {batch.name} | Consolidación dinámica de {len(distinct_dfs)} niveles de dilución",
     ).font = font_sub
 
-    # Determine unique client sample names
-    client_names = []
+    # Determine unique client sample names (SampleType.UNKNOWN only, matching client_samples filter)
+    client_names: List[str] = []
     samples_by_name: Dict[str, List[Sample]] = {}
-    for s in batch.samples:
-        if getattr(s, "excluded", False) or s.sample_type not in (SampleType.UNKNOWN, SampleType.DUPLICATE):
-            continue
+    for s in unknown_samples:
         name = s.display_name
         if name not in samples_by_name:
             samples_by_name[name] = []
@@ -182,15 +199,35 @@ def export_multidilution_report(
 
     quant_analytes = [name for name, a in batch.analytes.items() if not a.is_internal_standard]
 
+    # Pre-select optimal dilution per (client sample name, analyte) so headers & units stay 100% consistent
+    selected_samples: Dict[Tuple[str, str], Sample] = {}
+    for name in client_names:
+        samples_group = samples_by_name[name]
+        for a in quant_analytes:
+            selected_samples[(name, a)] = select_optimal_dilution(
+                samples_group, analyte=a, max_standard_conc=max_standards.get(a), loq=loq_dict.get(a, 0.1)
+            )
+
+    # Resolve unified column unit and whether mixed-unit normalization is needed
+    analyte_target_unit: Dict[str, str] = {}
+    analyte_mixed_units: Dict[str, bool] = {}
+    for a in quant_analytes:
+        used_units = {sheet_units[selected_samples[(name, a)].dilution_factor] for name in client_names}
+        if not used_units:
+            analyte_target_unit[a] = default_batch_unit
+            analyte_mixed_units[a] = False
+        elif len(used_units) == 1:
+            analyte_target_unit[a] = next(iter(used_units))
+            analyte_mixed_units[a] = False
+        else:
+            analyte_target_unit[a] = unit or ("mg/kg" if has_solid else "ug/L")
+            analyte_mixed_units[a] = True
+
     # Headers
     headers_unif = ["Sample ID"]
     for a in quant_analytes:
         elem = batch.analytes[a].element
-        # Unit
-        a_unit = (
-            "mg/L" if any(a in group for group in (dilution_groups or {}).values() if "mg" in str(group)) else "ug/L"
-        )
-        headers_unif.append(f"{elem} ({a_unit})")
+        headers_unif.append(f"{elem} ({analyte_target_unit[a]})")
 
     head_row_num = 4
     for col_idx, h in enumerate(headers_unif, 1):
@@ -208,33 +245,39 @@ def export_multidilution_report(
         c_id.font = font_bold
         c_id.border = cell_border
 
-        samples_group = samples_by_name[name]
-
         for a_idx, a in enumerate(quant_analytes):
-            # Select best sample dilution
-            best_sample = select_optimal_dilution(
-                samples_group, analyte=a, max_standard_conc=max_standards.get(a), loq=loq_dict.get(a, 0.1)
-            )
-
+            best_sample = selected_samples[(name, a)]
             df_factor = best_sample.dilution_factor
             meta = dil_sheets_meta.get(df_factor)
             target_col_let = get_column_letter(2 + a_idx)
+            fmt_str, dec = _get_loq_format_and_decimals(loq_dict.get(a, 0.1))
 
             c_val = ws_unif.cell(row=r, column=2 + a_idx)
-            if meta:
-                # Find row in meta['client_samples']
+            if meta and not analyte_mixed_units[a]:
                 match_r = next((r_num for s_label, r_num in meta["client_samples"] if s_label == name), None)
-                if match_r:
-                    c_val.value = f"='{meta['sheet_title']}'!{target_col_let}{match_r}"
+                c_val.value = f"='{meta['sheet_title']}'!{target_col_let}{match_r}" if match_r else ""
+            elif meta and analyte_mixed_units[a]:
+                src_unit = sheet_units[df_factor]
+                dst_unit = analyte_target_unit[a]
+                scale_expr = _unit_scale_expr(src_unit, dst_unit)
+                sample_row = meta.get("sample_rows", {}).get(best_sample.sample_id)
+                col_info = meta.get("analyte_col_info", {}).get(a)
+                if sample_row and col_info:
+                    sh = meta["sheet_title"]
+                    f_let = get_column_letter(col_info["final_conc"])
+                    l_let = get_column_letter(col_info["sample_loq"])
+                    f_ref = f"('{sh}'!{f_let}{sample_row}{scale_expr})" if scale_expr else f"'{sh}'!{f_let}{sample_row}"
+                    l_ref = f"('{sh}'!{l_let}{sample_row}{scale_expr})" if scale_expr else f"'{sh}'!{l_let}{sample_row}"
+                    c_val.value = f'=IF({f_ref}<{l_ref}, "< " & TEXT({l_ref}, "{fmt_str}"), ROUND({f_ref}, {dec}))'
                 else:
-                    c_val.value = ""
+                    match_r = next((r_num for s_label, r_num in meta["client_samples"] if s_label == name), None)
+                    c_val.value = f"='{meta['sheet_title']}'!{target_col_let}{match_r}" if match_r else ""
             else:
                 c_val.value = ""
 
             c_val.font = font_rep
             c_val.border = cell_border
             c_val.alignment = Alignment(horizontal="right", vertical="center")
-            fmt_str, _ = _get_loq_format_and_decimals(loq_dict.get(a, 0.1))
             c_val.number_format = fmt_str
 
     for col in ws_unif.columns:
@@ -243,7 +286,7 @@ def export_multidilution_report(
         ws_unif.column_dimensions[col_letter].width = max(max_len + 3, 13)
 
     if include_qc_sheet:
-        _write_qc_worksheet(wb, batch)
+        _write_qc_worksheet(wb, batch, qc_limits=qc_limits)
 
     if is_stream:
         assert not isinstance(output_path, (str, Path))
@@ -259,9 +302,11 @@ def export_multidilution_bytes(
     dilution_groups: Optional[Dict[str, List[str]]] = None,
     instrument_loqs: Optional[Dict[str, float]] = None,
     units: Optional[Dict[str, str]] = None,
+    unit: Optional[str] = None,
     weighting: Optional[str] = None,
     report_title: Optional[str] = None,
     include_qc_sheet: bool = False,
+    qc_limits: Optional[Any] = None,
 ) -> bytes:
     """Exports the multi-dilution auto-ranging Excel workbook to an in-memory ``bytes`` payload."""
     buf = io.BytesIO()
@@ -271,8 +316,10 @@ def export_multidilution_bytes(
         dilution_groups=dilution_groups,
         instrument_loqs=instrument_loqs,
         units=units,
+        unit=unit,
         weighting=weighting,
         report_title=report_title,
         include_qc_sheet=include_qc_sheet,
+        qc_limits=qc_limits,
     )
     return buf.getvalue()

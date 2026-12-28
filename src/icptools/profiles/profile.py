@@ -437,7 +437,7 @@ class LabProfile:
             if analyte.is_internal_standard:
                 continue
             target_is = self.preferred_istd_map.get(analyte_name) or self.preferred_istd_map.get(analyte.element)
-            if target_is is None:
+            if not target_is:
                 continue
             if target_is in batch.analytes and batch.analytes[target_is].is_internal_standard:
                 batch.analyte_to_is[analyte_name] = target_is

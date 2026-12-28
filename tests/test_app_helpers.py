@@ -244,3 +244,54 @@ def test_auto_assign_best_istds() -> None:
     b_empty = Batch("NoISTD")
     b_empty.add_analyte(Analyte("Cr52", "Cr", 52))
     assert auto_assign_best_istds(b_empty) == {}
+
+
+def test_minimal_override_diffing_istd_none_and_wash_detection() -> None:
+    from icptools.models import Sample, SampleType
+    from icptools.reporting import is_wash_sample
+
+    bundle = build_demo_dataset("soil_digestion")
+    base_batch = load_batch_from_bytes(
+        bundle.counts_bytes,
+        bundle.counts_name,
+        parser_mode=bundle.recipe.parser_mode,
+        cal_bytes=bundle.cal_bytes,
+        prep_bytes=bundle.prep_bytes,
+        prep_name=bundle.prep_name,
+    )
+    # Untouched table emits 0 overrides when base_batch is supplied
+    editor_df = build_samples_editor_df(base_batch)
+    excl_ids, overrides = extract_sample_overrides_from_df(base_batch, editor_df, base_batch=base_batch)
+    assert excl_ids == []
+    assert overrides == []
+
+    # Single edit emits only that sample and only changed fields
+    editor_df.loc[editor_df["Sample ID"] == "26-002", "Client Name"] = "ONLY_THIS"
+    excl_ids2, overrides2 = extract_sample_overrides_from_df(base_batch, editor_df, base_batch=base_batch)
+    assert excl_ids2 == []
+    assert len(overrides2) == 1
+    assert overrides2[0].sample_id == "26-002"
+    assert overrides2[0].client_name == "ONLY_THIS"
+    assert overrides2[0].mass is None
+    assert overrides2[0].dilution_factor is None
+
+    # Assigned ISTD == "(None)" emits empty-string sentinel for explicit unassignment
+    method_df = pd.DataFrame(
+        [
+            {
+                "Analyte": "Cr52",
+                "Element": "Cr",
+                "Gas Mode": "He",
+                "Assigned ISTD": "(None)",
+                "Weighting": "(default)",
+                "LoQ (ug/L)": 0.2,
+            }
+        ]
+    )
+    is_map, _, _ = extract_analyte_method_from_df(method_df)
+    assert is_map == {"Cr52": ""}
+
+    # Wash sample detection across English & Spanish labels
+    for label in ("Lavado HNO3", "WASH_01", "Acid Rinse", "Enjuague 2%", "Acid Blank"):
+        assert is_wash_sample(Sample("s1", SampleType.UNKNOWN, sample_name=label))
+    assert not is_wash_sample(Sample("s2", SampleType.UNKNOWN, sample_name="RIVER_01"))

@@ -87,3 +87,24 @@ Roadmap for evolving **icptools** from a script-first ICP-MS/ICP-OES processing 
   - *Depends on:* PR 5.1, PR 5.2
   - *Scope:* Store compact `[calibration_mix]` intent (`standard_mix`, `mode`, `levels`) plus element-keyed `[calibration_table]` overrides/additions in `LabProfile` (expanding across all analytes present in future runs and preserving custom `standard_mixes` on re-export); add `auto_assign_best_istds()` helper (with standard atomic-mass fallback for bare-element/OES headers) and **Auto-assign best ISTD** button beside **Suggest LoQs from blanks** in Tab 2.
   - *Acceptance:* Cross-batch Monday→Thursday mix expansion, dilution mode, overrides, custom mix preservation, and Tab 2 auto-ISTD button all pass `make check` and `make build-wasm`.
+
+---
+
+## Phase 6: Real-World Workflow Refinement & Polish
+
+- [x] **PR 6.1 — P0: Correctness, QA/QC Parity, Multi-Dilution Unit Consistency, ISTD Unassignment, WASM Caching & Test Hygiene**
+  - *Depends on:* Phase 5
+  - *Scope:* Spec in `docs/specs/PR_6_1_p0_correctness_and_wasm_caching.md`; propagate `QCLimits` to Excel and HTML exports; fix `export_multidilution_report` unit-header mismatch and `DUPLICATE` linking; support explicit `"(None)"` ISTD unassignment; replace hardcoded wash/decimal/dilution strings; add `streamlit_theme=True` for Dark Mode Plotly legibility; add two-tier `@st.cache_data` caching, minimal `SampleOverride` diffing, synced nonces, and unsaved-edit banners in `streamlit_app.py`; consolidate LibreOffice headless helper with isolated `-env:UserInstallation`.
+  - *Acceptance:* `make check` (including isolated LibreOffice parity) and `make build-wasm` exit `0`.
+
+- [ ] **PR 6.2 — P1: Real-World Lab Workflows (`local_data` Parity)**
+  - *Depends on:* PR 6.1
+  - *Scope:* `QC`/`SPIKE` target editor in Tab 4; job/`prep_group` and analyte-subset filter in Tab 5; `SampleMatrix.FILM` (total mass `µg`), `% solids`, and `client_name` in `prep.py`; merge-mode `StandardMix` for piecewise calibration (e.g., Hg); *"Set LoQ = lowest std"* and bulk prep toolbar in Tab 1.
+
+- [ ] **PR 6.3 — P2: ICP-MS / ICP-OES Analytical Depth**
+  - *Depends on:* PR 6.2
+  - *Scope:* Long-format ICP-OES CSV/Excel parser; multi-isotope / multi-wavelength interference comparison and preferred-line selector; capture `Acq. Date-Time` and non-destructive `Rjct`; log–log curve toggle and unknown sample overlay in Tab 3.
+
+- [ ] **PR 6.4 — P3: Architecture, CLI & Report Localization**
+  - *Depends on:* PR 6.3
+  - *Scope:* Split `streamlit_app.py`, `helpers.py`, and `reporting.py`; centralize ISTD/DUP/LoQ helpers; expand strict `mypy`; upgrade `icptools` CLI (`--profile`, `--recipe`, `--generic`, `--mode`, `--html`); add `EN`/`ES` report language option.

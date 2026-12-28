@@ -399,7 +399,11 @@ class RunRecipe:
 
         if self.analyte_to_is:
             for a, istd in self.analyte_to_is.items():
-                if a in batch.analytes and istd in batch.analytes:
+                if a not in batch.analytes:
+                    continue
+                if not istd or istd == "(None)":
+                    batch.analyte_to_is.pop(a, None)
+                elif istd in batch.analytes:
                     batch.analyte_to_is[a] = istd
 
         if self.analyte_weightings:
@@ -566,6 +570,7 @@ class RunRecipe:
                 "    report_title=recipe.report_title or None,\n"
                 "    exclude_washes=recipe.exclude_washes,\n"
                 "    include_qc_sheet=recipe.include_qc_sheet,\n"
+                "    qc_limits=recipe.qc_limits,\n"
                 ")"
             )
         elif self.report_mode == "multidilution":
@@ -574,9 +579,11 @@ class RunRecipe:
                 "    batch=batch,\n"
                 "    output_path=OUTPUT_PATH,\n"
                 "    instrument_loqs=recipe.instrument_loqs or None,\n"
+                "    unit=recipe.unit,\n"
                 "    weighting=recipe.default_weighting,\n"
                 "    report_title=recipe.report_title or None,\n"
                 "    include_qc_sheet=recipe.include_qc_sheet,\n"
+                "    qc_limits=recipe.qc_limits,\n"
                 ")"
             )
         else:
@@ -590,6 +597,7 @@ class RunRecipe:
                 "    weighting=recipe.default_weighting,\n"
                 "    report_title=recipe.report_title or None,\n"
                 "    include_qc_sheet=recipe.include_qc_sheet,\n"
+                "    qc_limits=recipe.qc_limits,\n"
                 ")"
             )
 

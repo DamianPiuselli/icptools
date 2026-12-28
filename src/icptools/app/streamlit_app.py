@@ -3,6 +3,7 @@ Interactive ICP-MS / ICP-OES Analyst Workbench built on icptools + Streamlit.
 Runs both locally (`icptools-app`) and 100% client-side in stlite WebAssembly.
 """
 
+import copy
 import hashlib
 from typing import Any, Dict, List, Literal, Optional, Tuple, Union
 
@@ -55,7 +56,7 @@ from icptools.app.helpers import (
     suggest_loqs_from_blanks,
 )
 from icptools.calibration import VALID_WEIGHTINGS
-from icptools.diagnostics import diagnostics_to_dataframe, run_diagnostics
+from icptools.diagnostics import DiagnosticAlert, diagnostics_to_dataframe, run_diagnostics
 from icptools.models import SampleMatrix, SampleType, StandardMix
 from icptools.parsers.generic import (
     detect_delimiter,
@@ -160,6 +161,123 @@ def _cached_export_html(
     return export_html_bytes(_batch, _proc, _recipe, lab_name=lab_name, offline=offline)
 
 
+@st.cache_data(max_entries=8, show_spinner=False)
+def _cached_base_batch(
+    base_key: str,
+    _counts_bytes: bytes,
+    counts_name: str,
+    parser_mode: Literal["agilent", "generic"],
+    counts_sheet: Union[int, str],
+    header_row: int,
+    delimiter: Optional[str],
+    decimal: str,
+    _cal_bytes: Optional[bytes],
+    cal_sheet: Union[int, str],
+    _prep_bytes: Optional[bytes],
+    prep_name: Optional[str],
+    sample_col: Optional[str],
+    type_col: Optional[str],
+    level_col: Optional[str],
+    dilution_col: Optional[str],
+    comment_col: Optional[str],
+    analyte_cols: Optional[Tuple[str, ...]],
+    istd_cols: Optional[Tuple[str, ...]],
+) -> Any:
+    del base_key
+    return load_batch_from_bytes(
+        _counts_bytes,
+        counts_name,
+        parser_mode=parser_mode,
+        counts_sheet=counts_sheet,
+        header_row=header_row,
+        delimiter=delimiter,
+        decimal=decimal,
+        cal_bytes=_cal_bytes,
+        cal_sheet=cal_sheet,
+        prep_bytes=_prep_bytes,
+        prep_name=prep_name,
+        sample_col=sample_col,
+        type_col=type_col,
+        level_col=level_col,
+        dilution_col=dilution_col,
+        comment_col=comment_col,
+        analyte_cols=list(analyte_cols) if analyte_cols is not None else None,
+        istd_cols=list(istd_cols) if istd_cols is not None else None,
+    )
+
+
+@st.cache_data(max_entries=8, show_spinner=False)
+def _cached_processed_run(
+    run_key: str,
+    _base_batch: Any,
+    _recipe: RunRecipe,
+    _active_profile: Optional[LabProfile],
+    has_cal_bytes: bool,
+    has_manual_cal: bool,
+) -> Tuple[Any, Any, List[DiagnosticAlert], pd.DataFrame, Dict[str, str]]:
+    del run_key
+    batch = copy.deepcopy(_base_batch)
+    custom_mixes = _active_profile.standard_mixes if _active_profile is not None else None
+    profile_cal_matches: Dict[str, str] = {}
+    if _active_profile is not None:
+        _active_profile.apply_istd_preferences(batch)
+        for a_name, wt in _active_profile.analyte_weightings.items():
+            if a_name in batch.analytes and a_name not in _recipe.analyte_weightings:
+                batch.analyte_weightings[a_name] = wt
+        if (
+            not has_manual_cal
+            and not has_cal_bytes
+            and (_active_profile.calibration_table or _active_profile.calibration_mix_name)
+        ):
+            profile_cal_matches = _active_profile.apply_calibration_table(batch, overwrite=False)
+    proc = _recipe.apply_to_batch(batch, process=True, custom_mixes=custom_mixes)
+    qc_limits = _recipe.qc_limits
+    alerts = run_diagnostics(
+        batch,
+        proc,
+        is_limits=qc_limits.is_recovery,
+        max_rsd_pct=qc_limits.max_rsd_pct,
+        min_r2=qc_limits.min_r2,
+        max_cal_re_pct=qc_limits.max_cal_re_pct,
+        max_low_std_re_pct=qc_limits.max_low_std_re_pct,
+        instrument_loqs=_recipe.instrument_loqs or None,
+    )
+    qc_df = get_qc_summary(
+        batch,
+        is_limits=qc_limits.is_recovery,
+        ccv_limits=qc_limits.ccv,
+        crm_limits=qc_limits.crm,
+        spike_limits=qc_limits.spike,
+        dup_rpd_max=qc_limits.dup_rpd_max,
+    )
+    return batch, proc, alerts, qc_df, profile_cal_matches
+
+
+def _df_has_unsaved_changes(original: pd.DataFrame, edited: pd.DataFrame) -> bool:
+    """Returns True when an edited DataFrame differs from the baseline rendered DataFrame."""
+    if original.shape != edited.shape or list(original.columns) != list(edited.columns):
+        return True
+    for col in original.columns:
+        s_orig = original[col].reset_index(drop=True)
+        s_edit = edited[col].reset_index(drop=True)
+        for v1, v2 in zip(s_orig.tolist(), s_edit.tolist(), strict=True):
+            n1 = pd.isna(v1)
+            n2 = pd.isna(v2)
+            if n1 and n2:
+                continue
+            if n1 != n2:
+                return True
+            if isinstance(v1, bool) or isinstance(v2, bool):
+                if bool(v1) != bool(v2):
+                    return True
+            elif isinstance(v1, (int, float)) and isinstance(v2, (int, float)):
+                if abs(float(v1) - float(v2)) > 1e-9:
+                    return True
+            elif str(v1).strip() != str(v2).strip():
+                return True
+    return False
+
+
 def _init_defaults() -> None:
     if "counts_bytes" not in st.session_state:
         st.session_state["counts_bytes"] = None
@@ -193,8 +311,10 @@ def _init_defaults() -> None:
         st.session_state["standard_mix_mode"] = "nominal"
         st.session_state["standard_mix_levels"] = {}
         st.session_state["calibration_concentrations"] = {}
+        st.session_state["samples_editor_nonce"] = 0
         st.session_state["cal_editor_nonce"] = 0
         st.session_state["method_editor_nonce"] = 0
+        st.session_state["loq_editor_nonce"] = 0
         st.session_state["instrument_loqs"] = {}
         st.session_state["report_mode"] = "standard"
         st.session_state["unit"] = None
@@ -240,8 +360,10 @@ def _apply_recipe_to_state(recipe: RunRecipe) -> None:
     st.session_state["standard_mix_mode"] = "nominal"
     st.session_state["standard_mix_levels"] = dict(recipe.standard_mix_levels)
     st.session_state["calibration_concentrations"] = {k: dict(v) for k, v in recipe.calibration_concentrations.items()}
+    st.session_state["samples_editor_nonce"] = int(st.session_state.get("samples_editor_nonce", 0)) + 1
     st.session_state["cal_editor_nonce"] = int(st.session_state.get("cal_editor_nonce", 0)) + 1
     st.session_state["method_editor_nonce"] = int(st.session_state.get("method_editor_nonce", 0)) + 1
+    st.session_state["loq_editor_nonce"] = int(st.session_state.get("loq_editor_nonce", 0)) + 1
     st.session_state["instrument_loqs"] = dict(recipe.instrument_loqs)
     st.session_state["report_mode"] = recipe.report_mode
     st.session_state["unit"] = recipe.unit
@@ -346,8 +468,10 @@ def _clear_file_specific_overrides() -> None:
     st.session_state["excluded_cal_points"] = {}
     st.session_state["sample_overrides"] = []
     st.session_state["col_map_nonce"] = int(st.session_state.get("col_map_nonce", 0)) + 1
+    st.session_state["samples_editor_nonce"] = int(st.session_state.get("samples_editor_nonce", 0)) + 1
     st.session_state["cal_editor_nonce"] = int(st.session_state.get("cal_editor_nonce", 0)) + 1
     st.session_state["method_editor_nonce"] = int(st.session_state.get("method_editor_nonce", 0)) + 1
+    st.session_state["loq_editor_nonce"] = int(st.session_state.get("loq_editor_nonce", 0)) + 1
 
 
 def _build_current_recipe(
@@ -490,8 +614,11 @@ def _render_sidebar() -> None:
             help=FIELD_HELP["prep_upload"],
         )
         if up_prep is not None:
-            st.session_state["prep_bytes"] = up_prep.getvalue()
-            st.session_state["prep_name"] = up_prep.name
+            raw_prep = up_prep.getvalue()
+            if raw_prep != st.session_state["prep_bytes"] or up_prep.name != st.session_state["prep_name"]:
+                st.session_state["prep_bytes"] = raw_prep
+                st.session_state["prep_name"] = up_prep.name
+                st.session_state["samples_editor_nonce"] = int(st.session_state.get("samples_editor_nonce", 0)) + 1
 
         st.space("small")
         with st.expander("Built-in ICP-MS demos", expanded=False, icon=":material/science:"):
@@ -695,79 +822,89 @@ def main() -> None:
         st.stop()
 
     active_profile: Optional[LabProfile] = st.session_state["active_profile"]
-    custom_mixes = active_profile.standard_mixes if active_profile is not None else None
 
+    base_batch = None
     batch = None
     proc = None
+    alerts: List[DiagnosticAlert] = []
+    qc_df = pd.DataFrame()
     load_error: Optional[str] = None
     profile_cal_matches: Dict[str, str] = {}
+    qc_limits: QCLimits = st.session_state["qc_limits"]
     try:
+        counts_bytes: bytes = st.session_state["counts_bytes"]
+        cal_bytes: Optional[bytes] = st.session_state["cal_bytes"]
+        prep_bytes: Optional[bytes] = st.session_state["prep_bytes"]
         use_custom_roles = bool(
             st.session_state["col_map_custom"] or st.session_state["analyte_cols"] or st.session_state["istd_cols"]
         )
-        batch = load_batch_from_bytes(
-            st.session_state["counts_bytes"],
-            st.session_state["counts_name"],
-            parser_mode=st.session_state["parser_mode"],
-            counts_sheet=st.session_state["counts_sheet"],
-            header_row=int(st.session_state["header_row"]),
-            delimiter=st.session_state["delimiter"],
-            decimal=str(st.session_state["decimal"]),
-            cal_bytes=st.session_state["cal_bytes"],
-            cal_sheet=st.session_state["cal_sheet"],
-            prep_bytes=st.session_state["prep_bytes"],
-            prep_name=st.session_state["prep_name"],
-            sample_col=st.session_state["sample_col"],
-            type_col=st.session_state["type_col"],
-            level_col=st.session_state["level_col"],
-            dilution_col=st.session_state["dilution_col"],
-            comment_col=st.session_state["comment_col"],
-            analyte_cols=list(st.session_state["analyte_cols"]) if use_custom_roles else None,
-            istd_cols=list(st.session_state["istd_cols"]) if use_custom_roles else None,
+        an_cols_arg = tuple(st.session_state["analyte_cols"]) if use_custom_roles else None
+        is_cols_arg = tuple(st.session_state["istd_cols"]) if use_custom_roles else None
+
+        base_hasher = hashlib.sha256()
+        base_hasher.update(counts_bytes)
+        base_hasher.update(cal_bytes or b"")
+        base_hasher.update(prep_bytes or b"")
+        base_meta = repr(
+            (
+                st.session_state["counts_name"],
+                st.session_state["parser_mode"],
+                st.session_state["counts_sheet"],
+                int(st.session_state["header_row"]),
+                st.session_state["delimiter"],
+                str(st.session_state["decimal"]),
+                st.session_state["cal_sheet"],
+                st.session_state["prep_name"],
+                st.session_state["sample_col"],
+                st.session_state["type_col"],
+                st.session_state["level_col"],
+                st.session_state["dilution_col"],
+                st.session_state["comment_col"],
+                an_cols_arg,
+                is_cols_arg,
+            )
         )
-        if active_profile is not None:
-            active_profile.apply_istd_preferences(batch)
-            for a_name, wt in active_profile.analyte_weightings.items():
-                if a_name in batch.analytes and a_name not in st.session_state["analyte_weightings"]:
-                    batch.analyte_weightings[a_name] = wt
-            if (
-                not st.session_state["calibration_concentrations"]
-                and st.session_state["cal_bytes"] is None
-                and (active_profile.calibration_table or active_profile.calibration_mix_name)
-            ):
-                profile_cal_matches = active_profile.apply_calibration_table(batch, overwrite=False)
-        recipe_preview = _build_current_recipe(batch.name)
-        proc = recipe_preview.apply_to_batch(batch, process=True, custom_mixes=custom_mixes)
+        base_hasher.update(base_meta.encode("utf-8"))
+        base_key = base_hasher.hexdigest()[:20]
+
+        base_batch = _cached_base_batch(
+            base_key,
+            counts_bytes,
+            str(st.session_state["counts_name"]),
+            st.session_state["parser_mode"],
+            st.session_state["counts_sheet"],
+            int(st.session_state["header_row"]),
+            st.session_state["delimiter"],
+            str(st.session_state["decimal"]),
+            cal_bytes,
+            st.session_state["cal_sheet"],
+            prep_bytes,
+            st.session_state["prep_name"],
+            st.session_state["sample_col"],
+            st.session_state["type_col"],
+            st.session_state["level_col"],
+            st.session_state["dilution_col"],
+            st.session_state["comment_col"],
+            an_cols_arg,
+            is_cols_arg,
+        )
+        recipe_preview = _build_current_recipe(base_batch.name)
+        has_manual_cal = bool(st.session_state["calibration_concentrations"])
+        prof_sig = str(st.session_state.get("_loaded_profile_sig") or "")
+        run_key = hashlib.sha256(
+            f"{base_key}|{prof_sig}|{cal_bytes is not None}|{has_manual_cal}|{recipe_preview.to_toml()}".encode("utf-8")
+        ).hexdigest()[:20]
+
+        batch, proc, alerts, qc_df, profile_cal_matches = _cached_processed_run(
+            run_key,
+            base_batch,
+            recipe_preview,
+            active_profile,
+            cal_bytes is not None,
+            has_manual_cal,
+        )
     except Exception as exc:
         load_error = str(exc)
-
-    qc_limits: QCLimits = st.session_state["qc_limits"]
-    alerts = (
-        run_diagnostics(
-            batch,
-            proc,
-            is_limits=qc_limits.is_recovery,
-            max_rsd_pct=qc_limits.max_rsd_pct,
-            min_r2=qc_limits.min_r2,
-            max_cal_re_pct=qc_limits.max_cal_re_pct,
-            max_low_std_re_pct=qc_limits.max_low_std_re_pct,
-            instrument_loqs=st.session_state["instrument_loqs"] or None,
-        )
-        if batch is not None and proc is not None
-        else []
-    )
-    qc_df = (
-        get_qc_summary(
-            batch,
-            is_limits=qc_limits.is_recovery,
-            ccv_limits=qc_limits.ccv,
-            crm_limits=qc_limits.crm,
-            spike_limits=qc_limits.spike,
-            dup_rpd_max=qc_limits.dup_rpd_max,
-        )
-        if batch is not None
-        else pd.DataFrame()
-    )
 
     _render_context_bar(batch, proc, qc_df, len(alerts), active_profile)
 
@@ -1040,12 +1177,13 @@ def main() -> None:
                 _render_cue(evaluate_istd_cue(batch, is_limits=qc_limits.is_recovery))
 
                 st.subheader("Sample preparation, client names & non-destructive exclusions")
+                samples_nonce = int(st.session_state.get("samples_editor_nonce", 0))
                 editor_df = build_samples_editor_df(batch)
                 edited = st.data_editor(
                     editor_df,
                     hide_index=True,
                     width="stretch",
-                    key="samples_data_editor",
+                    key=f"samples_data_editor_{samples_nonce}",
                     column_config={
                         "Excluded": st.column_config.CheckboxColumn("Excluded"),
                         "Sample ID": st.column_config.TextColumn("Sample ID", disabled=True),
@@ -1060,11 +1198,16 @@ def main() -> None:
                         "DF": st.column_config.NumberColumn("DF", min_value=0.01, format="%.2f"),
                     },
                 )
+                if _df_has_unsaved_changes(editor_df, edited):
+                    st.info(
+                        "Unsaved table edits — click Apply below before switching tabs.", icon=":material/edit_note:"
+                    )
                 b1, b2, _ = st.columns([1.2, 1.2, 3.0])
                 if b1.button("Apply sample edits", type="primary", icon=":material/save:"):
-                    excl_ids, overrides = extract_sample_overrides_from_df(batch, edited)
+                    excl_ids, overrides = extract_sample_overrides_from_df(batch, edited, base_batch=base_batch)
                     st.session_state["excluded_samples"] = excl_ids
                     st.session_state["sample_overrides"] = overrides
+                    st.session_state["samples_editor_nonce"] = samples_nonce + 1
                     st.session_state["_pending_toast"] = "Updated sample preparation & exclusions."
                     st.rerun()
                 if b2.button("Reset exclusions", icon=":material/restart_alt:"):
@@ -1075,6 +1218,7 @@ def main() -> None:
                             sample_id=ov.sample_id,
                             client_name=ov.client_name,
                             sample_type=ov.sample_type,
+                            level=ov.level,
                             matrix=ov.matrix,
                             prep_group=ov.prep_group,
                             mass=ov.mass,
@@ -1085,11 +1229,12 @@ def main() -> None:
                         )
                         for ov in st.session_state["sample_overrides"]
                     ]
+                    st.session_state["samples_editor_nonce"] = samples_nonce + 1
                     st.rerun()
 
                 st.subheader("Internal standard recovery across sequence")
                 st.plotly_chart(
-                    build_istd_stability_figure(batch, is_limits=qc_limits.is_recovery),
+                    build_istd_stability_figure(batch, is_limits=qc_limits.is_recovery, streamlit_theme=True),
                     width="stretch",
                 )
             _render_step_nav(1)
@@ -1295,6 +1440,11 @@ def main() -> None:
                         key=f"cal_matrix_editor_{cal_nonce}",
                         column_config=mat_col_cfg,
                     )
+                    if _df_has_unsaved_changes(mat_df, edited_mat):
+                        st.info(
+                            "Unsaved table edits — click Apply below before switching tabs.",
+                            icon=":material/edit_note:",
+                        )
                     cm1, cm2, _ = st.columns([1.4, 1.4, 2.5])
                     if cm1.button(
                         "Apply calibration matrix",
@@ -1359,6 +1509,11 @@ def main() -> None:
                             "LoQ (ug/L)": st.column_config.NumberColumn("LoQ (ug/L)", min_value=0.0, format="%.4f"),
                         },
                     )
+                    if _df_has_unsaved_changes(method_df, edited_method):
+                        st.info(
+                            "Unsaved table edits — click Apply below before switching tabs.",
+                            icon=":material/edit_note:",
+                        )
                     mm1, mm2, mm3, _ = st.columns([1.4, 1.4, 1.4, 1.2])
                     if mm1.button(
                         "Apply analyte settings",
@@ -1370,6 +1525,7 @@ def main() -> None:
                         st.session_state["analyte_to_is"] = new_is_map
                         st.session_state["analyte_weightings"] = new_wt_map
                         st.session_state["instrument_loqs"] = {**st.session_state["instrument_loqs"], **new_loqs}
+                        st.session_state["loq_editor_nonce"] = int(st.session_state.get("loq_editor_nonce", 0)) + 1
                         st.session_state["_pending_toast"] = "Updated analyte ISTDs, weightings, and LoQs."
                         st.rerun()
                     if mm2.button(
@@ -1395,6 +1551,7 @@ def main() -> None:
                         if sugg:
                             st.session_state["instrument_loqs"] = {**st.session_state["instrument_loqs"], **sugg}
                             st.session_state["method_editor_nonce"] = method_nonce + 1
+                            st.session_state["loq_editor_nonce"] = int(st.session_state.get("loq_editor_nonce", 0)) + 1
                             st.session_state["_pending_toast"] = f"Suggested LoQs for {len(sugg)} analyte(s)."
                             st.rerun()
                         else:
@@ -1471,7 +1628,9 @@ def main() -> None:
                         c_l, c_r = st.columns([1.2, 1.0])
                         with c_l:
                             st.plotly_chart(
-                                build_calibration_figure(proc, sel_an, max_re_pct=qc_limits.max_cal_re_pct),
+                                build_calibration_figure(
+                                    proc, sel_an, max_re_pct=qc_limits.max_cal_re_pct, streamlit_theme=True
+                                ),
                                 width="stretch",
                             )
                         with c_r:
@@ -1482,15 +1641,13 @@ def main() -> None:
                                 options=an_wt_opts,
                                 index=an_wt_opts.index(cur_an_wt) if cur_an_wt in an_wt_opts else 0,
                             )
-                            if istd_names:
-                                cur_is = batch.analyte_to_is.get(sel_an, istd_names[0])
-                                new_is = st.selectbox(
-                                    f"Internal standard for {sel_an}",
-                                    options=istd_names,
-                                    index=istd_names.index(cur_is) if cur_is in istd_names else 0,
-                                )
-                            else:
-                                new_is = None
+                            is_opts = ["(None)"] + istd_names
+                            cur_is = batch.analyte_to_is.get(sel_an, "(None)")
+                            new_is = st.selectbox(
+                                f"Internal standard for {sel_an}",
+                                options=is_opts,
+                                index=is_opts.index(cur_is) if cur_is in is_opts else 0,
+                            )
 
                             pts_df = build_calibration_points_df(batch, proc, sel_an)
                             if not pts_df.empty:
@@ -1528,7 +1685,7 @@ def main() -> None:
                                 st.session_state["analyte_weightings"] = wt_map
                                 if new_is is not None:
                                     is_map = dict(st.session_state["analyte_to_is"])
-                                    is_map[sel_an] = new_is
+                                    is_map[sel_an] = "" if new_is == "(None)" else new_is
                                     st.session_state["analyte_to_is"] = is_map
                                 if not edited_pts.empty:
                                     excl_map = {k: list(v) for k, v in st.session_state["excluded_cal_points"].items()}
@@ -1583,7 +1740,7 @@ def main() -> None:
                 k3.metric("Diagnostic Alerts", len(alerts))
 
                 if not qc_df.empty:
-                    st.plotly_chart(build_qc_summary_figure(qc_df), width="stretch")
+                    st.plotly_chart(build_qc_summary_figure(qc_df, streamlit_theme=True), width="stretch")
                     st.subheader("QA/QC table")
                     st.dataframe(qc_df, width="stretch", hide_index=True)
 
@@ -1652,15 +1809,18 @@ def main() -> None:
                             st.rerun()
 
                 st.subheader("Instrumental LoQs (ug/L)")
-                loq_rows = [
-                    {"Analyte": a, "Instrument LoQ (ug/L)": float(st.session_state["instrument_loqs"].get(a, 0.1))}
-                    for a in quant_analytes
-                ]
+                loq_nonce = int(st.session_state.get("loq_editor_nonce", 0))
+                loq_df = pd.DataFrame(
+                    [
+                        {"Analyte": a, "Instrument LoQ (ug/L)": float(st.session_state["instrument_loqs"].get(a, 0.1))}
+                        for a in quant_analytes
+                    ]
+                )
                 edited_loqs = st.data_editor(
-                    pd.DataFrame(loq_rows),
+                    loq_df,
                     hide_index=True,
                     width="stretch",
-                    key="loq_editor",
+                    key=f"loq_editor_{loq_nonce}",
                     column_config={
                         "Analyte": st.column_config.TextColumn("Analyte", disabled=True),
                         "Instrument LoQ (ug/L)": st.column_config.NumberColumn(
@@ -1668,16 +1828,26 @@ def main() -> None:
                         ),
                     },
                 )
+                if _df_has_unsaved_changes(loq_df, edited_loqs):
+                    st.info(
+                        "Unsaved table edits — click Apply below before switching tabs.", icon=":material/edit_note:"
+                    )
                 lc_a, lc_b, _ = st.columns([1.1, 1.3, 3.0])
                 if lc_a.button("Apply LoQs", type="primary", icon=":material/save:"):
                     st.session_state["instrument_loqs"] = {
                         str(r["Analyte"]): float(r["Instrument LoQ (ug/L)"]) for _, r in edited_loqs.iterrows()
                     }
+                    st.session_state["method_editor_nonce"] = int(st.session_state.get("method_editor_nonce", 0)) + 1
+                    st.session_state["loq_editor_nonce"] = loq_nonce + 1
                     st.rerun()
                 if lc_b.button("Suggest from blanks", icon=":material/auto_fix_high:"):
                     sugg = suggest_loqs_from_blanks(batch, proc)
                     if sugg:
                         st.session_state["instrument_loqs"] = {**st.session_state["instrument_loqs"], **sugg}
+                        st.session_state["method_editor_nonce"] = (
+                            int(st.session_state.get("method_editor_nonce", 0)) + 1
+                        )
+                        st.session_state["loq_editor_nonce"] = loq_nonce + 1
                         st.session_state["_pending_toast"] = f"Suggested LoQs for {len(sugg)} analyte(s)."
                         st.rerun()
                     else:

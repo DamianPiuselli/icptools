@@ -232,3 +232,71 @@ def test_export_excel_with_qc_sheet(tmp_path):
     # Status column contains PASS
     statuses = [ws_qc.cell(row=r, column=10).value for r in range(5, ws_qc.max_row + 1)]
     assert "PASS" in statuses
+
+
+def test_custom_qc_limits_propagate_to_all_excel_exports(tmp_path):
+    """Verify custom QCLimits propagate to standard, split-dilution, and multi-dilution QC sheets."""
+    from icptools import QCLimits, export_multidilution_report, export_split_dilution_report
+
+    batch = Batch(name="CustomQCLimitsBatch")
+    batch.add_analyte(Analyte("Cr52", "Cr", 52))
+    batch.add_analyte(Analyte("Sc45", "Sc", 45, is_internal_standard=True))
+    batch.analyte_to_is["Cr52"] = "Sc45"
+
+    batch.add_sample(
+        Sample(
+            "S0", SampleType.BLANK, raw_intensities={"Cr52": 0.0, "Sc45": 50000.0}, known_concentrations={"Cr52": 0.0}
+        )
+    )
+    batch.add_sample(
+        Sample(
+            "S1",
+            SampleType.STANDARD,
+            raw_intensities={"Cr52": 5000.0, "Sc45": 50000.0},
+            known_concentrations={"Cr52": 10.0},
+        )
+    )
+    # CCV recovers 92.0% -> PASS under default (90-110%), FAIL under tight custom (95-105%)
+    batch.add_sample(
+        Sample(
+            "CCV_92",
+            SampleType.QC,
+            raw_intensities={"Cr52": 4600.0, "Sc45": 50000.0},
+            expected_concentrations={"Cr52": 10.0},
+        )
+    )
+    batch.add_sample(
+        Sample("U1", SampleType.UNKNOWN, dilution_factor=1.0, raw_intensities={"Cr52": 2500.0, "Sc45": 50000.0})
+    )
+    batch.add_sample(
+        Sample("U2", SampleType.UNKNOWN, dilution_factor=10.0, raw_intensities={"Cr52": 2500.0, "Sc45": 50000.0})
+    )
+
+    Processor(batch).process()
+    tight_limits = QCLimits(ccv=(95.0, 105.0), is_recovery=(80.0, 115.0))
+
+    std_xlsx = tmp_path / "std_tight_qc.xlsx"
+    export_excel_formula_report(batch, std_xlsx, include_qc_sheet=True, qc_limits=tight_limits)
+    split_xlsx = tmp_path / "split_tight_qc.xlsx"
+    export_split_dilution_report(
+        batch,
+        split_xlsx,
+        high_analytes=["Cr52"],
+        low_analytes=["Cr52"],
+        include_qc_sheet=True,
+        qc_limits=tight_limits,
+    )
+    md_xlsx = tmp_path / "md_tight_qc.xlsx"
+    export_multidilution_report(batch, md_xlsx, include_qc_sheet=True, qc_limits=tight_limits)
+
+    for path in (std_xlsx, split_xlsx, md_xlsx):
+        wb = openpyxl.load_workbook(path, data_only=False)
+        qc_sheets = [s for s in wb.sheetnames if s.startswith("Control de Calidad")]
+        assert qc_sheets == ["Control de Calidad (QA-QC)"], f"Unexpected QC sheets in {path.name}: {qc_sheets}"
+        ws_qc = wb["Control de Calidad (QA-QC)"]
+        ccv_rows = [
+            (ws_qc.cell(r, 8).value, ws_qc.cell(r, 9).value, ws_qc.cell(r, 10).value)
+            for r in range(5, ws_qc.max_row + 1)
+            if ws_qc.cell(r, 1).value == "CCV_92" and ws_qc.cell(r, 3).value == "CCV"
+        ]
+        assert ccv_rows == [(95.0, 105.0, "FAIL")], f"Failed for {path.name}: {ccv_rows}"

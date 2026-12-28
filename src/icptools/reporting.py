@@ -152,10 +152,21 @@ def _get_loq_format_and_decimals(loq_val: Optional[float]) -> tuple:
     return fmt, decimals
 
 
+_WASH_TOKENS = ("lavado", "wash", "rinse", "enjuague", "acid blank")
+
+
+def is_wash_sample(sample: Sample) -> bool:
+    """Returns True if sample name or ID matches common ICP wash/rinse blank labels."""
+    name_low = (sample.sample_name or "").lower()
+    id_low = sample.sample_id.lower()
+    return any(tok in name_low or tok in id_low for tok in _WASH_TOKENS)
+
+
 def _write_qc_worksheet(
     wb: Any,
     batch: Batch,
     title: str = "Control de Calidad (QA-QC)",
+    qc_limits: Optional[Any] = None,
 ) -> Any:
     """Appends a formatted ISO 17025 QA/QC evaluation worksheet to ``wb``."""
     from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
@@ -181,7 +192,17 @@ def _write_qc_worksheet(
     align_left = Alignment(horizontal="left", vertical="center")
     align_right = Alignment(horizontal="right", vertical="center")
 
-    evaluator = QCEvaluator(batch)
+    if qc_limits is not None:
+        evaluator = QCEvaluator(
+            batch,
+            is_recovery_limits=qc_limits.is_recovery,
+            ccv_limits=qc_limits.ccv,
+            crm_limits=qc_limits.crm,
+            spike_limits=qc_limits.spike,
+            dup_rpd_max=qc_limits.dup_rpd_max,
+        )
+    else:
+        evaluator = QCEvaluator(batch)
     qc_results = evaluator.evaluate_all()
 
     ws_qc = wb.create_sheet(title=title[:31])
@@ -278,6 +299,7 @@ def export_excel_formula_report(
     decimals: Optional[Union[int, Dict[str, int]]] = None,
     include_raw_cps: bool = False,
     include_qc_sheet: bool = False,
+    qc_limits: Optional[Any] = None,
     workbook: Optional[Any] = None,
     return_metadata: bool = False,
 ) -> Any:
@@ -917,8 +939,8 @@ def export_excel_formula_report(
         or bool(s.spike_concentrations)
         for s in batch.samples
     )
-    if include_qc_sheet or has_qc_samples:
-        _write_qc_worksheet(wb, batch)
+    if include_qc_sheet or (has_qc_samples and workbook is None and not return_metadata):
+        _write_qc_worksheet(wb, batch, qc_limits=qc_limits)
 
     # -------------------------------------------------------------------------
     # Auto-adjust column widths
@@ -944,6 +966,9 @@ def export_excel_formula_report(
         "client_samples": [
             (s.display_name, client_start_row + cl_idx) for cl_idx, (s_idx, s) in enumerate(client_samples)
         ],
+        "sample_rows": {s.sample_id: sample_start_row + s_idx for s_idx, s in enumerate(target_samples)},
+        "analyte_col_info": analyte_col_info,
+        "unit": unit_str,
         "target_analytes": target_analytes,
         "sample_start_row": sample_start_row,
     }
@@ -969,6 +994,7 @@ def export_excel_formula_bytes(
     decimals: Optional[Union[int, Dict[str, int]]] = None,
     include_raw_cps: bool = False,
     include_qc_sheet: bool = False,
+    qc_limits: Optional[Any] = None,
 ) -> bytes:
     """Exports the native Excel formula report to an in-memory ``bytes`` payload."""
     buf = io.BytesIO()
@@ -985,6 +1011,7 @@ def export_excel_formula_bytes(
         decimals=decimals,
         include_raw_cps=include_raw_cps,
         include_qc_sheet=include_qc_sheet,
+        qc_limits=qc_limits,
     )
     return buf.getvalue()
 
@@ -1014,7 +1041,7 @@ def generate_split_dilution_report(
         if not getattr(s, "excluded", False)
         and s.sample_type == SampleType.UNKNOWN
         and s.dilution_factor > 1.0
-        and (not exclude_washes or "lavado" not in (s.sample_name or "").lower())
+        and (not exclude_washes or not is_wash_sample(s))
     ]
     low_samples = [
         s
@@ -1022,7 +1049,7 @@ def generate_split_dilution_report(
         if not getattr(s, "excluded", False)
         and s.sample_type == SampleType.UNKNOWN
         and s.dilution_factor <= 1.0
-        and (not exclude_washes or "lavado" not in (s.sample_name or "").lower())
+        and (not exclude_washes or not is_wash_sample(s))
     ]
 
     # Sheet 1 DataFrame: Analitos Altos
@@ -1107,6 +1134,7 @@ def export_split_dilution_report(
     report_title: Optional[str] = None,
     exclude_washes: bool = True,
     include_qc_sheet: bool = False,
+    qc_limits: Optional[Any] = None,
 ) -> Union[Path, BinaryIO]:
     """
     Exports a 3-sheet Excel workbook using the native Excel formula report engine (export_excel_formula_report):
@@ -1131,7 +1159,7 @@ def export_split_dilution_report(
             if not getattr(s, "excluded", False)
             and s.sample_type == SampleType.UNKNOWN
             and s.dilution_factor > 1.0
-            and (not exclude_washes or "lavado" not in (s.sample_name or "").lower())
+            and (not exclude_washes or not is_wash_sample(s))
         ]
     if low_samples is None:
         low_samples = [
@@ -1140,7 +1168,7 @@ def export_split_dilution_report(
             if not getattr(s, "excluded", False)
             and s.sample_type == SampleType.UNKNOWN
             and s.dilution_factor <= 1.0
-            and (not exclude_washes or "lavado" not in (s.sample_name or "").lower())
+            and (not exclude_washes or not is_wash_sample(s))
         ]
 
     # 1. Sheet 1: Analitos Altos using native export_excel_formula_report
@@ -1195,13 +1223,27 @@ def export_split_dilution_report(
     align_left = Alignment(horizontal="left", vertical="center")
     align_right = Alignment(horizontal="right", vertical="center")
 
+    high_dfs = sorted(
+        {
+            s.dilution_factor
+            for sid in high_samples
+            if (s := batch.get_sample(sid)) is not None and not getattr(s, "excluded", False)
+        }
+    )
+    if len(high_dfs) == 1:
+        df_val = high_dfs[0]
+        df_txt = f"1:{int(df_val)}" if float(df_val).is_integer() else f"1:{df_val:g}"
+        dil_subtitle = f"Dilución {df_txt}"
+    else:
+        dil_subtitle = "Diluidas"
+
     ws_unif.cell(
         row=1, column=1, value=f"{report_title or batch.name} - Reporte Unificado Consolidado"
     ).font = font_title
     ws_unif.cell(
         row=2,
         column=1,
-        value=f"Batch: {batch.name} | Pestaña 3: Fusión de Analitos Altos (Dilución 1:100) y Analitos Bajos (Sin Diluir)",
+        value=f"Batch: {batch.name} | Pestaña 3: Fusión de Analitos Altos ({dil_subtitle}) y Analitos Bajos (Sin Diluir)",
     ).font = font_sub
 
     headers_unif = ["Sample ID"]
@@ -1264,7 +1306,15 @@ def export_split_dilution_report(
             else:
                 c_val = ws_unif.cell(row=r, column=col_cursor, value="")
             c_val.font = font_rep
-            c_val.number_format = "#,##0.000" if a in ("Cr52", "Ni60", "Cu63", "Cd111", "Pb208") else "#,##0.00"
+            a_loq = float((instrument_loqs or {}).get(a, 0.1))
+            if isinstance(decimals, dict):
+                a_dec = decimals.get(a, _get_loq_format_and_decimals(a_loq)[1])
+                fmt_str = "0." + "0" * a_dec
+            elif isinstance(decimals, int):
+                fmt_str = "0." + "0" * decimals
+            else:
+                fmt_str, _ = _get_loq_format_and_decimals(a_loq)
+            c_val.number_format = f"#,##{fmt_str}"
             c_val.alignment = align_right
             c_val.border = cell_border
             col_cursor += 1
@@ -1280,7 +1330,7 @@ def export_split_dilution_report(
         ws_unif.column_dimensions[col_letter].width = max(max_len + 3, 13)
 
     if include_qc_sheet:
-        _write_qc_worksheet(wb, batch)
+        _write_qc_worksheet(wb, batch, qc_limits=qc_limits)
 
     if is_stream:
         assert not isinstance(output_path, (str, Path))
@@ -1305,6 +1355,7 @@ def export_split_dilution_bytes(
     report_title: Optional[str] = None,
     exclude_washes: bool = True,
     include_qc_sheet: bool = False,
+    qc_limits: Optional[Any] = None,
 ) -> bytes:
     """Exports the 3-sheet split-dilution Excel workbook to an in-memory ``bytes`` payload."""
     buf = io.BytesIO()
@@ -1323,5 +1374,6 @@ def export_split_dilution_bytes(
         report_title=report_title,
         exclude_washes=exclude_washes,
         include_qc_sheet=include_qc_sheet,
+        qc_limits=qc_limits,
     )
     return buf.getvalue()

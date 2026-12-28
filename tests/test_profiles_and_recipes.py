@@ -492,3 +492,44 @@ def test_lab_profile_hybrid_calibration_mix_and_cross_batch_expansion(tmp_path: 
     dil_reloaded.apply_calibration_table(b_dil)
     assert b_dil.get_sample("D1").known_concentrations["Fe56"] == pytest.approx(100.0)
     assert b_dil.get_sample("D1").known_concentrations["Cr52"] == pytest.approx(10.0)
+
+
+def test_run_recipe_explicit_istd_unassignment_and_roundtrip() -> None:
+    b = Batch("UnassignISTD")
+    b.add_analyte(Analyte("Cr52", "Cr", 52))
+    b.add_analyte(Analyte("Rh103", "Rh", 103, is_internal_standard=True))
+    b.analyte_to_is["Cr52"] = "Rh103"
+    b.add_sample(
+        Sample(
+            "S0",
+            SampleType.BLANK,
+            raw_intensities={"Cr52": 100.0, "Rh103": 50000.0},
+            known_concentrations={"Cr52": 0.0},
+        )
+    )
+    b.add_sample(
+        Sample(
+            "S1",
+            SampleType.STANDARD,
+            raw_intensities={"Cr52": 5100.0, "Rh103": 50000.0},
+            known_concentrations={"Cr52": 10.0},
+        )
+    )
+    b.add_sample(Sample("U1", SampleType.UNKNOWN, raw_intensities={"Cr52": 2600.0, "Rh103": 40000.0}))
+
+    recipe = RunRecipe(batch_name="UnassignISTD", analyte_to_is={"Cr52": ""})
+    reloaded = RunRecipe.from_toml_text(recipe.to_toml())
+    assert reloaded.analyte_to_is == {"Cr52": ""}
+
+    reloaded.apply_to_batch(b, process=True)
+    assert "Cr52" not in b.analyte_to_is
+    assert b.get_sample("U1").is_corrected_intensities["Cr52"] == pytest.approx(2600.0)
+
+    # LabProfile skips empty ISTD preference cleanly
+    prof = LabProfile(name="SkipEmptyIS", preferred_istd_map={"Cr52": ""})
+    prof.apply_istd_preferences(b)
+    assert "Cr52" not in b.analyte_to_is
+
+    script_src = reloaded.generate_python_script(counts_filename="counts.xlsx", cal_filename=None)
+    ast.parse(script_src)
+    assert "qc_limits=recipe.qc_limits" in script_src

@@ -34,23 +34,27 @@ _PALETTE: Tuple[str, ...] = (
 )
 
 
-def _apply_theme(fig: go.Figure, title: str, height: int = 360) -> go.Figure:
-    fig.update_layout(
-        template="plotly_white",
-        autosize=True,
-        height=height,
-        title=dict(text=title, font=dict(size=14)),
-        paper_bgcolor="rgba(0,0,0,0)",
-        plot_bgcolor="rgba(0,0,0,0)",
-        font=dict(
-            family='Inter, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif',
-            size=12,
-            color="#0F172A",
-        ),
-        margin=dict(l=56, r=24, t=54, b=48),
-        legend=dict(orientation="h", yanchor="top", y=-0.18, xanchor="center", x=0.5, bgcolor="rgba(0,0,0,0)"),
-        hovermode="closest",
-    )
+def _apply_theme(fig: go.Figure, title: str, height: int = 360, *, streamlit_theme: bool = False) -> go.Figure:
+    font_cfg: Dict[str, Any] = {
+        "family": 'Inter, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif',
+        "size": 12,
+    }
+    if not streamlit_theme:
+        font_cfg["color"] = "#0F172A"
+    layout_kwargs: Dict[str, Any] = {
+        "autosize": True,
+        "height": height,
+        "title": dict(text=title, font=dict(size=14)),
+        "paper_bgcolor": "rgba(0,0,0,0)",
+        "plot_bgcolor": "rgba(0,0,0,0)",
+        "font": font_cfg,
+        "margin": dict(l=56, r=24, t=54, b=48),
+        "legend": dict(orientation="h", yanchor="top", y=-0.18, xanchor="center", x=0.5, bgcolor="rgba(0,0,0,0)"),
+        "hovermode": "closest",
+    }
+    if not streamlit_theme:
+        layout_kwargs["template"] = "plotly_white"
+    fig.update_layout(**layout_kwargs)
     fig.update_xaxes(gridcolor="rgba(148, 163, 184, 0.28)", zerolinecolor="rgba(148, 163, 184, 0.45)")
     fig.update_yaxes(gridcolor="rgba(148, 163, 184, 0.28)", zerolinecolor="rgba(148, 163, 184, 0.45)")
     return fig
@@ -82,13 +86,15 @@ def build_calibration_figure(
     processor: Processor,
     analyte: str,
     max_re_pct: float = 15.0,
+    *,
+    streamlit_theme: bool = False,
 ) -> go.Figure:
     """Builds a 2-row Plotly figure showing the calibration curve and %RE residuals for one analyte."""
     model = processor.calibration_models.get(analyte)
     if model is None or not model.fit_successful or not model.x_values:
         fig = go.Figure()
         fig.add_annotation(text=f"No calibration fit available for {analyte}", showarrow=False, font=dict(size=13))
-        return _apply_theme(fig, f"{analyte} Calibration", height=320)
+        return _apply_theme(fig, f"{analyte} Calibration", height=320, streamlit_theme=streamlit_theme)
 
     fig = make_subplots(
         rows=2,
@@ -165,7 +171,7 @@ def build_calibration_figure(
     fig.update_yaxes(title_text="IS Ratio", row=1, col=1)
     fig.update_yaxes(title_text="%RE", row=2, col=1)
     fig.update_xaxes(title_text="Nominal Conc (µg/L)", row=2, col=1)
-    _apply_theme(fig, f"{analyte} Calibration & Residuals", height=410)
+    _apply_theme(fig, f"{analyte} Calibration & Residuals", height=410, streamlit_theme=streamlit_theme)
     fig.update_layout(showlegend=False, margin=dict(l=60, r=24, t=58, b=48))
     return fig
 
@@ -173,6 +179,8 @@ def build_calibration_figure(
 def build_istd_stability_figure(
     batch: Batch,
     is_limits: Tuple[float, float] = (70.0, 120.0),
+    *,
+    streamlit_theme: bool = False,
 ) -> go.Figure:
     """Builds a Plotly chart of % Internal Standard recovery across injection sequence order."""
     active_samples = [s for s in batch.samples if not s.excluded]
@@ -181,7 +189,7 @@ def build_istd_stability_figure(
 
     if not active_samples or not istd_names:
         fig.add_annotation(text="No internal standard recovery data available", showarrow=False, font=dict(size=13))
-        return _apply_theme(fig, "Internal Standard Stability", height=320)
+        return _apply_theme(fig, "Internal Standard Stability", height=320, streamlit_theme=streamlit_theme)
 
     is_low, is_high = is_limits
     fig.add_hrect(
@@ -215,15 +223,20 @@ def build_istd_stability_figure(
 
     fig.update_xaxes(title_text="Injection Sequence Order")
     fig.update_yaxes(title_text="ISTD Recovery (%)")
-    return _apply_theme(fig, "Internal Standard % Recovery vs. Sequence Order", height=360)
+    return _apply_theme(
+        fig,
+        "Internal Standard % Recovery vs. Sequence Order",
+        height=360,
+        streamlit_theme=streamlit_theme,
+    )
 
 
-def build_qc_summary_figure(qc_df: pd.DataFrame) -> go.Figure:
+def build_qc_summary_figure(qc_df: pd.DataFrame, *, streamlit_theme: bool = False) -> go.Figure:
     """Builds a summary bar chart of QA/QC PASS vs. FAIL counts grouped by QC Type."""
     fig = go.Figure()
     if qc_df.empty or "QC Type" not in qc_df.columns or "Status" not in qc_df.columns:
         fig.add_annotation(text="No QA/QC checks evaluated", showarrow=False, font=dict(size=13))
-        return _apply_theme(fig, "QA/QC Summary", height=280)
+        return _apply_theme(fig, "QA/QC Summary", height=280, streamlit_theme=streamlit_theme)
 
     qc_types = list(dict.fromkeys(qc_df["QC Type"].astype(str).tolist()))
     pass_counts = [int(((qc_df["QC Type"] == qt) & (qc_df["Status"] == "PASS")).sum()) for qt in qc_types]
@@ -233,7 +246,7 @@ def build_qc_summary_figure(qc_df: pd.DataFrame) -> go.Figure:
     fig.add_trace(go.Bar(x=qc_types, y=fail_counts, name="FAIL", marker_color="#DC2626"))
     fig.update_layout(barmode="stack")
     fig.update_yaxes(title_text="Evaluations")
-    return _apply_theme(fig, "QA/QC Evaluation Breakdown", height=300)
+    return _apply_theme(fig, "QA/QC Evaluation Breakdown", height=300, streamlit_theme=streamlit_theme)
 
 
 def render_html_report(
@@ -247,10 +260,21 @@ def render_html_report(
     unit: Optional[str] = None,
     analytes: Optional[List[str]] = None,
     is_limits: Tuple[float, float] = (70.0, 120.0),
+    qc_limits: Optional[Any] = None,
     notes: Optional[str] = None,
     offline: bool = False,
 ) -> str:
     """Renders a standalone interactive HTML companion report for an ICP-MS/OES batch."""
+    eff_is: Tuple[float, float] = tuple(qc_limits.is_recovery) if qc_limits is not None else is_limits
+    eff_ccv: Tuple[float, float] = tuple(qc_limits.ccv) if qc_limits is not None else (90.0, 110.0)
+    eff_crm: Tuple[float, float] = tuple(qc_limits.crm) if qc_limits is not None else (80.0, 120.0)
+    eff_spike: Tuple[float, float] = tuple(qc_limits.spike) if qc_limits is not None else (75.0, 125.0)
+    eff_rpd: float = float(qc_limits.dup_rpd_max) if qc_limits is not None else 20.0
+    eff_min_r2: float = float(qc_limits.min_r2) if qc_limits is not None else 0.995
+    eff_max_rsd: float = float(qc_limits.max_rsd_pct) if qc_limits is not None else 10.0
+    eff_max_re: float = float(qc_limits.max_cal_re_pct) if qc_limits is not None else 15.0
+    eff_max_low_re: float = float(qc_limits.max_low_std_re_pct) if qc_limits is not None else 20.0
+
     loq_dict = instrument_loqs or {}
     target_analytes = (
         [a for a in analytes if a in batch.analytes]
@@ -300,7 +324,7 @@ def render_html_report(
             continue
         abs_res = [abs(v) for v in m.pct_re.values() if v is not None]
         max_re = f"{max(abs_res):.1f}%" if abs_res else "—"
-        passed = bool(m.fit_successful and m.r_squared >= 0.995)
+        passed = bool(m.fit_successful and m.r_squared >= eff_min_r2)
         if passed:
             cal_pass += 1
         cal_rows.append(
@@ -317,15 +341,22 @@ def render_html_report(
                 "passed": passed,
             }
         )
-        fig = build_calibration_figure(processor, a)
+        fig = build_calibration_figure(processor, a, max_re_pct=eff_max_re)
         cal_plots.append(pio.to_html(fig, full_html=False, include_plotlyjs=False, config={"responsive": True}))
 
     # ISTD stability plot
-    istd_fig = build_istd_stability_figure(batch, is_limits=is_limits)
+    istd_fig = build_istd_stability_figure(batch, is_limits=eff_is)
     istd_plot = pio.to_html(istd_fig, full_html=False, include_plotlyjs=False, config={"responsive": True})
 
     # QA/QC
-    qc_df = get_qc_summary(batch, is_limits=is_limits)
+    qc_df = get_qc_summary(
+        batch,
+        is_limits=eff_is,
+        ccv_limits=eff_ccv,
+        crm_limits=eff_crm,
+        spike_limits=eff_spike,
+        dup_rpd_max=eff_rpd,
+    )
     qc_fig = build_qc_summary_figure(qc_df)
     qc_plot = pio.to_html(qc_fig, full_html=False, include_plotlyjs=False, config={"responsive": True})
     qc_rows: List[Dict[str, str]] = []
@@ -352,7 +383,16 @@ def render_html_report(
     qc_pass_rate = f"{(qc_pass / qc_total) * 100:.1f}%" if qc_total > 0 else "N/A"
 
     # Diagnostics
-    alerts = run_diagnostics(batch, processor, is_limits=is_limits, instrument_loqs=loq_dict or None)
+    alerts = run_diagnostics(
+        batch,
+        processor,
+        is_limits=eff_is,
+        max_rsd_pct=eff_max_rsd,
+        min_r2=eff_min_r2,
+        max_cal_re_pct=eff_max_re,
+        max_low_std_re_pct=eff_max_low_re,
+        instrument_loqs=loq_dict or None,
+    )
     alert_rows = [
         {
             "severity": a.severity.upper(),
@@ -388,6 +428,7 @@ def render_html_report(
         logo_data_uri=_encode_logo_data_uri(logo_path),
         batch_name=batch.name,
         default_weighting=processor.weighting,
+        min_r2=eff_min_r2,
         generated_at=datetime.now().strftime("%Y-%m-%d %H:%M"),
         notes=notes.strip() if notes and notes.strip() else None,
         unit_label=unit_label,

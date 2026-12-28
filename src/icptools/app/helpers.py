@@ -32,6 +32,7 @@ from ..reporting import (
     _get_loq_format_and_decimals,
     export_excel_formula_bytes,
     export_split_dilution_bytes,
+    is_wash_sample,
 )
 from ..reporting_html import export_html_report_bytes
 
@@ -771,12 +772,25 @@ def build_samples_editor_df(batch: Batch) -> pd.DataFrame:
 def extract_sample_overrides_from_df(
     batch: Batch,
     edited_df: pd.DataFrame,
+    *,
+    base_batch: Optional[Batch] = None,
 ) -> Tuple[List[str], List[SampleOverride]]:
-    """Diffs an edited samples table back into ``(excluded_ids, sample_overrides)``."""
+    """
+    Diffs an edited samples table back into ``(excluded_ids, sample_overrides)``.
+    When ``base_batch`` is provided, emits only samples and fields that actually differ
+    from the raw parsed sample metadata.
+    """
     excluded_ids: List[str] = []
     overrides: List[SampleOverride] = []
     if edited_df is None or edited_df.empty:
         return excluded_ids, overrides
+
+    def _float_diff(new_v: Optional[float], old_v: Optional[float], tol: float = 1e-9) -> bool:
+        if new_v is None and old_v is None:
+            return False
+        if new_v is None or old_v is None:
+            return True
+        return abs(new_v - old_v) > tol
 
     for _, row in edited_df.iterrows():
         sid = str(row.get("Sample ID", "")).strip()
@@ -802,22 +816,73 @@ def extract_sample_overrides_from_df(
         vol_val = float(row["Vol (mL)"]) if pd.notna(row.get("Vol (mL)")) and float(row["Vol (mL)"]) > 0 else None
         df_val = float(row["DF"]) if pd.notna(row.get("DF")) and float(row["DF"]) > 0 else None
 
-        overrides.append(
-            SampleOverride(
-                sample_id=sid,
-                excluded=is_excl if is_excl else None,
-                client_name=client_raw or None,
-                sample_type=stype_raw or None,
-                level=level_val,
-                matrix=matrix_raw or None,
-                prep_group=prep_raw or None,
-                mass=mass_val,
-                percent_humidity=hum_val,
-                final_volume=vol_val,
-                dilution_factor=df_val,
-                parent_sample_id=parent_raw or None,
+        if base_batch is None:
+            overrides.append(
+                SampleOverride(
+                    sample_id=sid,
+                    excluded=is_excl if is_excl else None,
+                    client_name=client_raw or None,
+                    sample_type=stype_raw or None,
+                    level=level_val,
+                    matrix=matrix_raw or None,
+                    prep_group=prep_raw or None,
+                    mass=mass_val,
+                    percent_humidity=hum_val,
+                    final_volume=vol_val,
+                    dilution_factor=df_val,
+                    parent_sample_id=parent_raw or None,
+                )
             )
-        )
+            continue
+
+        base_s = base_batch.get_sample(sid)
+        if base_s is None:
+            continue
+
+        ov_excl = is_excl if is_excl != bool(base_s.excluded) else None
+        ov_client = (client_raw or None) if (client_raw or None) != base_s.client_name else None
+        ov_type = stype_raw if (stype_raw and stype_raw != base_s.sample_type.value) else None
+        ov_level = level_val if _float_diff(level_val, base_s.level) else None
+        ov_matrix = matrix_raw if (matrix_raw and matrix_raw != base_s.matrix.value) else None
+        ov_prep = (prep_raw or None) if (prep_raw or None) != base_s.prep_group else None
+        ov_mass = mass_val if (mass_val is not None and _float_diff(mass_val, base_s.mass)) else None
+        ov_hum = hum_val if (hum_val is not None and _float_diff(hum_val, base_s.percent_humidity)) else None
+        ov_vol = vol_val if (vol_val is not None and _float_diff(vol_val, base_s.final_volume)) else None
+        ov_df = df_val if (df_val is not None and _float_diff(df_val, base_s.dilution_factor)) else None
+        ov_parent = (parent_raw or None) if (parent_raw or None) != base_s.parent_sample_id else None
+
+        if any(
+            v is not None
+            for v in (
+                ov_excl,
+                ov_client,
+                ov_type,
+                ov_level,
+                ov_matrix,
+                ov_prep,
+                ov_mass,
+                ov_hum,
+                ov_vol,
+                ov_df,
+                ov_parent,
+            )
+        ):
+            overrides.append(
+                SampleOverride(
+                    sample_id=sid,
+                    excluded=ov_excl,
+                    client_name=ov_client,
+                    sample_type=ov_type,
+                    level=ov_level,
+                    matrix=ov_matrix,
+                    prep_group=ov_prep,
+                    mass=ov_mass,
+                    percent_humidity=ov_hum,
+                    final_volume=ov_vol,
+                    dilution_factor=ov_df,
+                    parent_sample_id=ov_parent,
+                )
+            )
     return excluded_ids, overrides
 
 
@@ -927,7 +992,9 @@ def extract_analyte_method_from_df(
         if not analyte:
             continue
         istd = str(row.get("Assigned ISTD", "(None)") or "(None)").strip()
-        if istd and istd != "(None)":
+        if not istd or istd == "(None)":
+            analyte_to_is[analyte] = ""
+        else:
             analyte_to_is[analyte] = istd
         wt = str(row.get("Weighting", "(default)") or "(default)").strip()
         if wt and wt != "(default)":
@@ -1188,9 +1255,7 @@ def build_client_preview_df(
     unknowns = [
         s
         for s in batch.samples
-        if not s.excluded
-        and s.sample_type == SampleType.UNKNOWN
-        and (not exclude_washes or "lavado" not in (s.sample_name or "").lower())
+        if not s.excluded and s.sample_type == SampleType.UNKNOWN and (not exclude_washes or not is_wash_sample(s))
     ]
     if not unknowns:
         return pd.DataFrame()
@@ -1235,6 +1300,8 @@ def build_client_preview_df(
         else [name for name, a in batch.analytes.items() if not a.is_internal_standard]
     )
     if report_mode == "multidilution":
+        has_solid = any(s.matrix == SampleMatrix.SOLID for s in unknowns)
+        u_str = unit or ("mg/kg" if has_solid else "ug/L")
         by_name: Dict[str, List[Any]] = {}
         for s in unknowns:
             by_name.setdefault(s.display_name, []).append(s)
@@ -1245,11 +1312,6 @@ def build_client_preview_df(
                 m = processor.calibration_models.get(a)
                 max_std = m.max_std_conc if (m is not None and m.fit_successful) else None
                 best = select_optimal_dilution(group, analyte=a, max_standard_conc=max_std, loq=loq_dict.get(a, 0.1))
-                u_str = unit or (
-                    "mg/kg"
-                    if best.matrix == SampleMatrix.SOLID
-                    else ("mg/L" if best.dilution_factor > 10.0 else "ug/L")
-                )
                 elem = batch.analytes[a].element if a in batch.analytes else a
                 row[f"{elem} ({u_str})"] = f"{_fmt_cell(best, a, u_str)} [{best.dilution_factor:g}x]"
             out_rows.append(row)
@@ -1393,15 +1455,18 @@ def export_workbook_bytes(batch: Batch, recipe: RunRecipe) -> Tuple[str, bytes]:
             report_title=recipe.report_title or None,
             exclude_washes=recipe.exclude_washes,
             include_qc_sheet=recipe.include_qc_sheet,
+            qc_limits=recipe.qc_limits,
         )
         return f"{base}_split_dilution.xlsx", payload
     if recipe.report_mode == "multidilution":
         payload = export_multidilution_bytes(
             batch=batch,
             instrument_loqs=loqs,
+            unit=recipe.unit,
             weighting=recipe.default_weighting,
             report_title=recipe.report_title or None,
             include_qc_sheet=recipe.include_qc_sheet,
+            qc_limits=recipe.qc_limits,
         )
         return f"{base}_multidilution.xlsx", payload
     payload = export_excel_formula_bytes(
@@ -1412,6 +1477,7 @@ def export_workbook_bytes(batch: Batch, recipe: RunRecipe) -> Tuple[str, bytes]:
         weighting=recipe.default_weighting,
         report_title=recipe.report_title or None,
         include_qc_sheet=recipe.include_qc_sheet,
+        qc_limits=recipe.qc_limits,
     )
     return f"{base}_formula_report.xlsx", payload
 
@@ -1435,6 +1501,7 @@ def export_html_bytes(
         unit=recipe.unit,
         analytes=recipe.analytes or None,
         is_limits=recipe.qc_limits.is_recovery,
+        qc_limits=recipe.qc_limits,
         notes=recipe.notes or None,
         offline=offline,
     )

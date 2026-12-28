@@ -1,7 +1,6 @@
 """Tests for weighted calibration (1/x, 1/x^2, blank_offset), diagnostics, and LibreOffice Excel parity."""
 
 import shutil
-import subprocess
 from pathlib import Path
 
 import numpy as np
@@ -20,6 +19,7 @@ from icptools import (
     export_excel_formula_report,
     get_calibration_summary,
 )
+from tests.lo_helper import evaluate_workbook_with_libreoffice as _evaluate_with_libreoffice
 
 EXCEL_ERROR_TOKENS = ("#VALUE!", "#REF!", "#DIV/0!", "#NAME?", "#N/A", "Err:")
 
@@ -71,25 +71,6 @@ def _build_heteroscedastic_batch() -> Batch:
     )
     batch.add_sample(unk)
     return batch
-
-
-def _evaluate_with_libreoffice(xlsx_path: Path) -> openpyxl.Workbook:
-    td = xlsx_path.parent / f"eval_{xlsx_path.stem}"
-    td.mkdir(exist_ok=True)
-    ods_path = td / f"{xlsx_path.stem}.ods"
-    subprocess.run(
-        ["libreoffice", "--headless", "--convert-to", "ods", "--outdir", str(td), str(xlsx_path)],
-        check=True,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
-    subprocess.run(
-        ["libreoffice", "--headless", "--convert-to", "xlsx", str(ods_path), "--outdir", str(td)],
-        check=True,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
-    return openpyxl.load_workbook(td / xlsx_path.name, data_only=True)
 
 
 def _assert_no_excel_errors(wb: openpyxl.Workbook) -> None:

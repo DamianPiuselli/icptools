@@ -113,3 +113,23 @@ def test_render_html_online_and_offline(tmp_path: Path) -> None:
     assert out_path.exists()
     raw_bytes = export_html_report_bytes(batch, proc, report_title="Saved HTML", offline=False)
     assert b"Saved HTML" in raw_bytes
+
+
+def test_html_custom_qc_limits_and_streamlit_theme() -> None:
+    from icptools import QCLimits
+
+    batch, proc = _build_html_test_batch()
+    # CCV_25 recovers ~100.8% -> PASS under default (90-110%), FAIL under tight (99.5-100.5%)
+    tight = QCLimits(ccv=(99.5, 100.5), min_r2=0.999)
+    html_tight = render_html_report(batch, proc, qc_limits=tight, offline=False)
+    assert "Threshold R² ≥ 0.999" in html_tight
+    assert "100–100%" in html_tight or "99.5" in html_tight or "100–101%" in html_tight
+    assert "FAIL" in html_tight
+
+    # streamlit_theme=True omits hardcoded dark font color & plotly_white template
+    cal_st = build_calibration_figure(proc, "Pb208", streamlit_theme=True)
+    istd_st = build_istd_stability_figure(batch, streamlit_theme=True)
+    qc_st = build_qc_summary_figure(pd.DataFrame([{"QC Type": "CCV", "Status": "PASS"}]), streamlit_theme=True)
+    for fig in (cal_st, istd_st, qc_st):
+        assert fig.layout.font.color is None
+        assert fig.layout.template.layout.paper_bgcolor is None
