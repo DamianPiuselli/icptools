@@ -5,8 +5,9 @@ from typing import Dict, List, Literal, Optional, Tuple
 
 import pandas as pd
 
-from .models import Batch, Sample, SampleType
+from .models import Batch, SampleType
 from .pipeline import Processor
+from .utils import resolve_duplicate_parent as _resolve_duplicate_parent
 
 Severity = Literal["info", "warning", "error"]
 Category = Literal["istd", "calibration", "rsd", "range", "blank", "duplicate", "prep"]
@@ -35,30 +36,6 @@ class DiagnosticAlert:
     message: str
     value: Optional[float] = None
     threshold: Optional[float] = None
-
-
-def _resolve_duplicate_parent(batch: Batch, sample: Sample) -> Optional[Sample]:
-    if sample.parent_sample_id:
-        return batch.get_sample(sample.parent_sample_id)
-
-    name = sample.sample_name or sample.sample_id
-    low_name = name.lower()
-    if " beta" in low_name:
-        alpha_name = low_name.replace(" beta", " alpha")
-        return next(
-            (s for s in batch.samples if not s.excluded and (s.sample_name or "").lower() == alpha_name),
-            None,
-        )
-    if sample.sample_id.lower().endswith("_dup"):
-        base_id = sample.sample_id[:-4]
-        return batch.get_sample(base_id)
-    if "_dup" in sample.sample_id.lower():
-        base_id = sample.sample_id.lower().replace("_dup", "")
-        return next(
-            (s for s in batch.samples if not s.excluded and s.sample_id.lower() == base_id),
-            None,
-        )
-    return None
 
 
 def run_diagnostics(

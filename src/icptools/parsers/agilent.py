@@ -2,14 +2,15 @@ import io
 import re
 import warnings
 from pathlib import Path
-from typing import Any, BinaryIO, Dict, Optional, Union
+from typing import Any, BinaryIO, Dict, Optional, Tuple, Union
 
 import pandas as pd
 
 from ..models import Analyte, Batch, Sample, SampleType
+from ..utils import assign_internal_standards
 
 
-def _parse_analyte_header(col_str: str):
+def _parse_analyte_header(col_str: str) -> Optional[Tuple[str, str, int, bool, Optional[str]]]:
     """
     Parses column header string such as '52  Cr  [ He ] ' or '45  Sc ( ISTD )  [ He ] '.
     Returns (name, element, mass, is_istd, gas_mode) or None.
@@ -149,8 +150,6 @@ def parse_agilent_counts(
     batch = Batch(name=batch_name or default_name)
 
     # 3. Add Analyte objects
-    istd_analytes = []
-    quant_analytes = []
     for col_idx, (name, element, mass, is_istd, gas_mode) in analyte_cols.items():
         analyte = Analyte(
             name=name,
@@ -161,26 +160,9 @@ def parse_agilent_counts(
             raw_name=str(df.columns[col_idx]),
         )
         batch.add_analyte(analyte)
-        if is_istd:
-            istd_analytes.append(analyte)
-        else:
-            quant_analytes.append(analyte)
 
     # 4. Pair Internal Standards
-    for analyte in quant_analytes:
-        if is_mapping:
-            target_is = is_mapping.get(analyte.name) or is_mapping.get(analyte.element)
-            if target_is and target_is in batch.analytes:
-                batch.analyte_to_is[analyte.name] = target_is
-                continue
-
-        # Fallback: if analyte has a gas_mode, prefer ISTDs with the same gas_mode
-        matching_istds = [a for a in istd_analytes if a.gas_mode == analyte.gas_mode] if analyte.gas_mode else []
-        candidate_istds = matching_istds if matching_istds else istd_analytes
-
-        if candidate_istds:
-            nearest_is = min(candidate_istds, key=lambda a: abs(a.mass - analyte.mass))
-            batch.analyte_to_is[analyte.name] = nearest_is.name
+    assign_internal_standards(batch, is_mapping=is_mapping)
 
     # 5. Extract Sample rows
     seen_ids = set()
@@ -426,7 +408,7 @@ def apply_calibration_table(
     else:
         cal_data = calibration_data_or_file
 
-    def get_cal_entry(analyte: Analyte):
+    def get_cal_entry(analyte: Analyte) -> Optional[Dict[str, Any]]:
         if analyte.name in cal_data:
             return cal_data[analyte.name]
         base = analyte.name.split("_")[0]

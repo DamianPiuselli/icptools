@@ -13,6 +13,7 @@ from typing import Any, BinaryIO, Dict, List, Literal, Optional, Tuple, Union
 import pandas as pd
 
 from ..models import Analyte, Batch, Sample, SampleType
+from ..utils import assign_internal_standards
 
 FileSource = Union[str, Path, bytes, BinaryIO]
 
@@ -501,26 +502,8 @@ def _pair_istds(
     istd_analytes: List[Analyte],
     is_mapping: Optional[Dict[str, str]] = None,
 ) -> None:
-    for analyte in quant_analytes:
-        if is_mapping:
-            target = is_mapping.get(analyte.name) or is_mapping.get(analyte.element)
-            if target and target in batch.analytes:
-                batch.analyte_to_is[analyte.name] = target
-                continue
-        if istd_analytes:
-            same_gas = (
-                [i for i in istd_analytes if i.gas_mode and i.gas_mode.lower() == analyte.gas_mode.lower()]
-                if analyte.gas_mode
-                else []
-            )
-            candidates = same_gas if same_gas else istd_analytes
-            if analyte.mass > 0:
-                mass_istds = [i for i in candidates if i.mass > 0]
-                if mass_istds:
-                    nearest = min(mass_istds, key=lambda a: abs(a.mass - analyte.mass))
-                    batch.analyte_to_is[analyte.name] = nearest.name
-                    continue
-            batch.analyte_to_is[analyte.name] = candidates[0].name
+    del quant_analytes, istd_analytes
+    assign_internal_standards(batch, is_mapping=is_mapping)
 
 
 def _parse_long_format_counts(
@@ -813,27 +796,8 @@ def parse_generic_counts(
         else:
             quant_analytes.append(analyte)
 
-    # Pair internal standards (prefer same gas_mode first, then nearest mass, then first ISTD)
-    for analyte in quant_analytes:
-        if is_mapping:
-            target = is_mapping.get(analyte.name) or is_mapping.get(analyte.element)
-            if target and target in batch.analytes:
-                batch.analyte_to_is[analyte.name] = target
-                continue
-        if istd_analytes:
-            same_gas = (
-                [i for i in istd_analytes if i.gas_mode and i.gas_mode.lower() == analyte.gas_mode.lower()]
-                if analyte.gas_mode
-                else []
-            )
-            candidates = same_gas if same_gas else istd_analytes
-            if analyte.mass > 0:
-                mass_istds = [i for i in candidates if i.mass > 0]
-                if mass_istds:
-                    nearest = min(mass_istds, key=lambda a: abs(a.mass - analyte.mass))
-                    batch.analyte_to_is[analyte.name] = nearest.name
-                    continue
-            batch.analyte_to_is[analyte.name] = candidates[0].name
+    # Pair internal standards using canonical helper
+    assign_internal_standards(batch, is_mapping=is_mapping)
 
     # Build Sample rows
     seen_ids: set[str] = set()

@@ -50,7 +50,7 @@ class Sample:
     final_volume: float = 50.0  # Final volume after digestion in mL (default: 50.0 mL)
     dilution_factor: float = 1.0  # Additional dilution prior to analysis
 
-    def __post_init__(self):
+    def __post_init__(self) -> None:
         if self.mass <= 0:
             raise ValueError(f"Sample mass must be positive, got {self.mass}")
         if self.final_volume <= 0:
@@ -133,10 +133,10 @@ class Batch:
     # Non-destructive per-analyte excluded calibration points
     excluded_cal_points: Dict[str, List[str]] = field(default_factory=dict)
 
-    def add_sample(self, sample: Sample):
+    def add_sample(self, sample: Sample) -> None:
         self.samples.append(sample)
 
-    def add_analyte(self, analyte: Analyte, internal_standard_name: Optional[str] = None):
+    def add_analyte(self, analyte: Analyte, internal_standard_name: Optional[str] = None) -> None:
         self.analytes[analyte.name] = analyte
         if internal_standard_name:
             self.analyte_to_is[analyte.name] = internal_standard_name
@@ -205,7 +205,9 @@ class Batch:
         cleaned = client_name.strip() if client_name is not None and client_name.strip() else None
         sample.client_name = cleaned
 
-    def assign_calibration(self, analyte: str, standards: Dict[str, float], internal_standard: Optional[str] = None):
+    def assign_calibration(
+        self, analyte: str, standards: Dict[str, float], internal_standard: Optional[str] = None
+    ) -> None:
         """
         Assigns known concentrations to specific standard samples for an analyte.
         Allows piecewise / ad-hoc calibration curves (e.g. Hg calibrated on separate vials).
@@ -229,7 +231,9 @@ class Batch:
 
         self.analyte_calibration_standards[analyte] = matched_ids
 
-    def apply_standard_mix(self, mix: StandardMix, levels: Dict[str, float], reference_element: Optional[str] = None):
+    def apply_standard_mix(
+        self, mix: StandardMix, levels: Dict[str, float], reference_element: Optional[str] = None
+    ) -> None:
         """
         Applies a multi-element stock solution across standard levels (e.g. S0 through S9).
         `levels` maps standard identifier (sample_name, sample_id, or str(level)) to nominal concentration.

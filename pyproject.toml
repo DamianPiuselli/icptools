@@ -82,9 +82,8 @@ mypy_path = "src"
 
 [[tool.mypy.overrides]]
 module = [
-    "icptools.diagnostics",
-    "icptools.profiles.*",
-    "icptools.app.*",
+    "icptools",
+    "icptools.*",
 ]
 disallow_untyped_defs = true
 no_implicit_optional = true

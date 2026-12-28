@@ -8,11 +8,12 @@ from pathlib import Path
 from typing import Any, BinaryIO, Dict, List, Optional, Tuple, Union
 
 import openpyxl
-from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 
+from .excel_styles import auto_fit_columns, build_excel_styles, write_qc_worksheet
 from .models import Batch, Sample, SampleMatrix, SampleType
-from .reporting import _get_loq_format_and_decimals, _write_qc_worksheet, export_excel_formula_report
+from .reporting import export_excel_formula_report
+from .utils import get_loq_format_and_decimals as _get_loq_format_and_decimals
 
 
 def select_optimal_dilution(
@@ -194,18 +195,15 @@ def export_multidilution_report(
     ws_unif = wb.create_sheet(title="Reporte Unificado", index=0)
     ws_unif.views.sheetView[0].showGridLines = True
 
-    font_title = Font(name="Calibri", size=13, bold=True, color="1F497D")
-    font_sub = Font(name="Calibri", size=10, italic=True, color="595959")
-    font_head = Font(name="Calibri", size=10, bold=True, color="FFFFFF")
-    font_bold = Font(name="Calibri", size=10, bold=True)
-    font_rep = Font(name="Calibri", size=10, bold=True, color="1F497D")
-
-    fill_rep_head = PatternFill("solid", fgColor="366092")
-    thin_border = Side(border_style="thin", color="D9D9D9")
-    cell_border = Border(left=thin_border, right=thin_border, top=thin_border, bottom=thin_border)
-    sample_head_border = Border(
-        left=thin_border, right=thin_border, top=thin_border, bottom=Side(border_style="medium", color="243F60")
-    )
+    st = build_excel_styles()
+    font_title = st.font_title
+    font_sub = st.font_sub
+    font_head = st.font_head
+    font_bold = st.font_bold
+    font_rep = st.font_rep
+    fill_rep_head = st.fill_rep_head
+    cell_border = st.cell_border
+    sample_head_border = st.sample_head_border
 
     ws_unif.cell(
         row=1, column=1, value=f"{report_title or batch.name} - Reporte Unificado Consolidado"
@@ -262,13 +260,13 @@ def export_multidilution_report(
         c.font = font_head
         c.fill = fill_rep_head
         c.border = sample_head_border
-        c.alignment = Alignment(horizontal="center", vertical="center")
+        c.alignment = st.align_center
 
     client_start_row = 5
     for idx, name in enumerate(client_names):
         r = client_start_row + idx
         c_id = ws_unif.cell(row=r, column=1, value=name)
-        c_id.alignment = Alignment(horizontal="left", vertical="center")
+        c_id.alignment = st.align_left
         c_id.font = font_bold
         c_id.border = cell_border
 
@@ -304,16 +302,13 @@ def export_multidilution_report(
 
             c_val.font = font_rep
             c_val.border = cell_border
-            c_val.alignment = Alignment(horizontal="right", vertical="center")
+            c_val.alignment = st.align_right
             c_val.number_format = fmt_str
 
-    for col in ws_unif.columns:
-        col_letter = get_column_letter(col[0].column)
-        max_len = max(len(str(cell.value or "")) for cell in col)
-        ws_unif.column_dimensions[col_letter].width = max(max_len + 3, 13)
+    auto_fit_columns(ws_unif)
 
     if include_qc_sheet:
-        _write_qc_worksheet(wb, batch, qc_limits=qc_limits)
+        write_qc_worksheet(wb, batch, qc_limits=qc_limits)
 
     if is_stream:
         assert not isinstance(output_path, (str, Path))

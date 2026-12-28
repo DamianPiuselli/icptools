@@ -60,6 +60,7 @@ from .reporting_html import (
     export_html_report_bytes,
     render_html_report,
 )
+from .utils import assign_internal_standards, resolve_duplicate_parent
 
 __all__ = [
     "Batch",
@@ -114,4 +115,6 @@ __all__ = [
     "select_optimal_dilution",
     "export_multidilution_report",
     "export_multidilution_bytes",
+    "assign_internal_standards",
+    "resolve_duplicate_parent",
 ]

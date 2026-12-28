@@ -4,8 +4,10 @@ from typing import Any, BinaryIO, Dict, List, Optional, Union
 
 import pandas as pd
 
+from .excel_styles import auto_fit_columns, build_excel_styles, write_qc_worksheet
 from .models import Batch, Sample, SampleMatrix, SampleType
 from .pipeline import Processor
+from .utils import get_loq_format_and_decimals as _get_loq_format_and_decimals
 
 
 def generate_reports(batch: Batch, include_raw: bool = False) -> Dict[str, pd.DataFrame]:
@@ -144,21 +146,6 @@ def get_calibration_summary(processor: Processor) -> pd.DataFrame:
     return pd.DataFrame(data)
 
 
-def _get_loq_format_and_decimals(loq_val: Optional[float]) -> tuple:
-    """Returns number format string (e.g. '0.00' or '0.000') and integer decimals based on LoQ."""
-    if loq_val is None or loq_val <= 0:
-        return "0.00", 2
-    import math
-
-    try:
-        mag = -int(math.floor(math.log10(loq_val)))
-        decimals = max(2, mag)
-    except (ValueError, OverflowError):
-        decimals = 2
-    fmt = "0." + "0" * decimals
-    return fmt, decimals
-
-
 _WASH_TOKENS = ("lavado", "wash", "rinse", "enjuague", "acid blank")
 
 
@@ -169,128 +156,7 @@ def is_wash_sample(sample: Sample) -> bool:
     return any(tok in name_low or tok in id_low for tok in _WASH_TOKENS)
 
 
-def _write_qc_worksheet(
-    wb: Any,
-    batch: Batch,
-    title: str = "Control de Calidad (QA-QC)",
-    qc_limits: Optional[Any] = None,
-) -> Any:
-    """Appends a formatted ISO 17025 QA/QC evaluation worksheet to ``wb``."""
-    from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
-    from openpyxl.utils import get_column_letter
-
-    from .qc import QCEvaluator
-
-    font_title = Font(name="Calibri", size=13, bold=True, color="1F497D")
-    font_sub = Font(name="Calibri", size=10, italic=True, color="595959")
-    font_head = Font(name="Calibri", size=10, bold=True, color="FFFFFF")
-    font_reg = Font(name="Calibri", size=10)
-    fill_rep_head = PatternFill("solid", fgColor="366092")
-    fill_pass = PatternFill("solid", fgColor="E2EFDA")
-    fill_fail = PatternFill("solid", fgColor="FCE4D6")
-    font_pass = Font(name="Calibri", size=10, bold=True, color="375623")
-    font_fail = Font(name="Calibri", size=10, bold=True, color="C65911")
-    thin_border = Side(border_style="thin", color="D9D9D9")
-    cell_border = Border(left=thin_border, right=thin_border, top=thin_border, bottom=thin_border)
-    sample_head_border = Border(
-        left=thin_border, right=thin_border, top=thin_border, bottom=Side(border_style="medium", color="243F60")
-    )
-    align_center = Alignment(horizontal="center", vertical="center")
-    align_left = Alignment(horizontal="left", vertical="center")
-    align_right = Alignment(horizontal="right", vertical="center")
-
-    if qc_limits is not None:
-        evaluator = QCEvaluator(
-            batch,
-            is_recovery_limits=qc_limits.is_recovery,
-            ccv_limits=qc_limits.ccv,
-            crm_limits=qc_limits.crm,
-            spike_limits=qc_limits.spike,
-            dup_rpd_max=qc_limits.dup_rpd_max,
-        )
-    else:
-        evaluator = QCEvaluator(batch)
-    qc_results = evaluator.evaluate_all()
-
-    ws_qc = wb.create_sheet(title=title[:31])
-    ws_qc.views.sheetView[0].showGridLines = True
-
-    ws_qc.cell(row=1, column=1, value="CONTROL DE CALIDAD ANALÍTICO (ISO 17025 / QA-QC)").font = font_title
-    ws_qc.cell(
-        row=2, column=1, value=f"Batch: {batch.name} | Evaluación de % ISTD, CCV/CRM, Duplicados y Spikes"
-    ).font = font_sub
-
-    qc_headers = [
-        "Sample ID",
-        "Sample Name",
-        "QC Type",
-        "Parameter",
-        "Found",
-        "Target",
-        "% Rec / RPD",
-        "Lower Limit",
-        "Upper Limit",
-        "Status",
-        "Details",
-    ]
-    qc_head_row = 4
-    for col_idx, h in enumerate(qc_headers, 1):
-        c = ws_qc.cell(row=qc_head_row, column=col_idx, value=h)
-        c.font = font_head
-        c.fill = fill_rep_head
-        c.border = sample_head_border
-        c.alignment = align_center
-
-    for idx, res in enumerate(qc_results):
-        r = qc_head_row + 1 + idx
-        ws_qc.cell(row=r, column=1, value=res.sample_id).alignment = align_left
-        ws_qc.cell(row=r, column=2, value=res.sample_name).alignment = align_left
-        ws_qc.cell(row=r, column=3, value=res.qc_type).alignment = align_center
-        ws_qc.cell(row=r, column=4, value=res.parameter).alignment = align_center
-
-        c_fnd = ws_qc.cell(row=r, column=5, value=res.found_value)
-        c_fnd.number_format = "#,##0.00"
-        c_fnd.alignment = align_right
-
-        c_tgt = ws_qc.cell(row=r, column=6, value=res.target_value if res.target_value is not None else "")
-        if res.target_value is not None:
-            c_tgt.number_format = "#,##0.00"
-        c_tgt.alignment = align_right
-
-        c_rec = ws_qc.cell(row=r, column=7, value=res.recovery_or_rpd)
-        c_rec.number_format = "0.0"
-        c_rec.alignment = align_right
-
-        c_low = ws_qc.cell(row=r, column=8, value=res.lower_limit)
-        c_low.number_format = "0.0"
-        c_low.alignment = align_right
-
-        c_upp = ws_qc.cell(row=r, column=9, value=res.upper_limit)
-        c_upp.number_format = "0.0"
-        c_upp.alignment = align_right
-
-        c_stat = ws_qc.cell(row=r, column=10, value=res.status)
-        c_stat.alignment = align_center
-        if res.status == "PASS":
-            c_stat.fill = fill_pass
-            c_stat.font = font_pass
-        else:
-            c_stat.fill = fill_fail
-            c_stat.font = font_fail
-
-        ws_qc.cell(row=r, column=11, value=res.details).alignment = align_left
-
-        for col_i in range(1, len(qc_headers) + 1):
-            ws_qc.cell(row=r, column=col_i).border = cell_border
-            if col_i != 10:
-                ws_qc.cell(row=r, column=col_i).font = font_reg
-
-    for col in ws_qc.columns:
-        col_letter = get_column_letter(col[0].column)
-        max_len = max(len(str(cell.value or "")) for cell in col)
-        ws_qc.column_dimensions[col_letter].width = max(max_len + 3, 12)
-
-    return ws_qc
+_write_qc_worksheet = write_qc_worksheet
 
 
 def export_excel_formula_report(
@@ -316,7 +182,6 @@ def export_excel_formula_report(
     blank subtraction, prep math, and dynamic Sample LoQ evaluation).
     """
     import openpyxl
-    from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
     from openpyxl.utils import get_column_letter
 
     is_stream = output_path is not None and hasattr(output_path, "write")
@@ -395,31 +260,26 @@ def export_excel_formula_report(
         ws = wb.create_sheet(title=sheet_title[:31])
     ws.views.sheetView[0].showGridLines = True
 
-    # Styling definitions
-    font_title = Font(name="Calibri", size=13, bold=True, color="1F497D")
-    font_sub = Font(name="Calibri", size=10, italic=True, color="595959")
-    font_sec = Font(name="Calibri", size=11, bold=True, color="1F497D")
-    font_head = Font(name="Calibri", size=10, bold=True, color="FFFFFF")
-    font_bold = Font(name="Calibri", size=10, bold=True)
-    font_reg = Font(name="Calibri", size=10)
-    font_rep = Font(name="Calibri", size=10, bold=True, color="1F497D")
-
-    fill_cal_head = PatternFill("solid", fgColor="4F81BD")
-    fill_param = PatternFill("solid", fgColor="DCE6F1")
-    fill_sample_head = PatternFill("solid", fgColor="243F60")
-    fill_rep_head = PatternFill("solid", fgColor="366092")
-    fill_blank_row = PatternFill("solid", fgColor="F2F2F2")
-
-    thin_border = Side(border_style="thin", color="D9D9D9")
-    med_border = Side(border_style="medium", color="4F81BD")
-    med_dark = Side(border_style="medium", color="243F60")
-    cell_border = Border(left=thin_border, right=thin_border, top=thin_border, bottom=thin_border)
-    cal_head_border = Border(left=thin_border, right=thin_border, top=thin_border, bottom=med_border)
-    sample_head_border = Border(left=thin_border, right=thin_border, top=thin_border, bottom=med_dark)
-
-    align_center = Alignment(horizontal="center", vertical="center")
-    align_left = Alignment(horizontal="left", vertical="center")
-    align_right = Alignment(horizontal="right", vertical="center")
+    # Styling definitions (shared)
+    st = build_excel_styles()
+    font_title = st.font_title
+    font_sub = st.font_sub
+    font_sec = st.font_sec
+    font_head = st.font_head
+    font_bold = st.font_bold
+    font_reg = st.font_reg
+    font_rep = st.font_rep
+    fill_cal_head = st.fill_cal_head
+    fill_param = st.fill_param
+    fill_sample_head = st.fill_sample_head
+    fill_rep_head = st.fill_rep_head
+    fill_blank_row = st.fill_blank_row
+    cell_border = st.cell_border
+    cal_head_border = st.cal_head_border
+    sample_head_border = st.sample_head_border
+    align_center = st.align_center
+    align_left = st.align_left
+    align_right = st.align_right
 
     # -------------------------------------------------------------------------
     # SECTION 1: HEADER
@@ -981,15 +841,7 @@ def export_excel_formula_report(
     # -------------------------------------------------------------------------
     # Auto-adjust column widths
     # -------------------------------------------------------------------------
-    for col in ws.columns:
-        col_letter = get_column_letter(col[0].column)
-        max_len = 0
-        for cell in col:
-            val_str = str(cell.value or "")
-            if val_str.startswith("="):
-                val_str = "1234567.89"  # approximate formula output length
-            max_len = max(max_len, len(val_str))
-        ws.column_dimensions[col_letter].width = max(max_len + 3, 13)
+    auto_fit_columns(ws)
 
     if is_stream:
         wb.save(output_path)
@@ -1178,7 +1030,6 @@ def export_split_dilution_report(
     - Sheet 2: 'Analitos Bajos' (Native Agilent report for undiluted samples and low analytes)
     - Sheet 3: 'Reporte Unificado' (Consolidated client table linking directly to the client reports of sheets 1 and 2)
     """
-    from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
     from openpyxl.utils import get_column_letter
 
     is_stream = not isinstance(output_path, (str, Path))
@@ -1242,22 +1093,18 @@ def export_split_dilution_report(
     ws_unif = wb.create_sheet(title="Reporte Unificado")
     ws_unif.views.sheetView[0].showGridLines = True
 
-    font_title = Font(name="Calibri", size=13, bold=True, color="1F497D")
-    font_sub = Font(name="Calibri", size=10, italic=True, color="595959")
-    font_head = Font(name="Calibri", size=10, bold=True, color="FFFFFF")
-    font_bold = Font(name="Calibri", size=10, bold=True)
-    font_rep = Font(name="Calibri", size=10, bold=True, color="1F497D")
-
-    fill_rep_head = PatternFill("solid", fgColor="366092")
-    thin_border = Side(border_style="thin", color="D9D9D9")
-    cell_border = Border(left=thin_border, right=thin_border, top=thin_border, bottom=thin_border)
-    sample_head_border = Border(
-        left=thin_border, right=thin_border, top=thin_border, bottom=Side(border_style="medium", color="243F60")
-    )
-
-    align_center = Alignment(horizontal="center", vertical="center")
-    align_left = Alignment(horizontal="left", vertical="center")
-    align_right = Alignment(horizontal="right", vertical="center")
+    st = build_excel_styles()
+    font_title = st.font_title
+    font_sub = st.font_sub
+    font_head = st.font_head
+    font_bold = st.font_bold
+    font_rep = st.font_rep
+    fill_rep_head = st.fill_rep_head
+    cell_border = st.cell_border
+    sample_head_border = st.sample_head_border
+    align_center = st.align_center
+    align_left = st.align_left
+    align_right = st.align_right
 
     high_dfs = sorted(
         {
@@ -1355,15 +1202,7 @@ def export_split_dilution_report(
             c_val.border = cell_border
             col_cursor += 1
 
-    for col in ws_unif.columns:
-        col_letter = get_column_letter(col[0].column)
-        max_len = 0
-        for cell in col:
-            val_str = str(cell.value or "")
-            if val_str.startswith("="):
-                val_str = "12345.678"
-            max_len = max(max_len, len(val_str))
-        ws_unif.column_dimensions[col_letter].width = max(max_len + 3, 13)
+    auto_fit_columns(ws_unif, formula_placeholder="12345.678")
 
     if include_qc_sheet:
         _write_qc_worksheet(wb, batch, qc_limits=qc_limits)

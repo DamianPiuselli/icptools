@@ -1,4 +1,4 @@
-from typing import Dict, Optional
+from typing import Dict, List, Optional
 
 from .calibration import CalibrationModel
 from .models import Batch, SampleType
@@ -9,12 +9,12 @@ class Processor:
     Executes the data processing pipeline on a Batch.
     """
 
-    def __init__(self, batch: Batch, weighting: str = "none"):
+    def __init__(self, batch: Batch, weighting: str = "none") -> None:
         self.batch = batch
         self.weighting = weighting
         self.calibration_models: Dict[str, CalibrationModel] = {}
 
-    def process(self):
+    def process(self) -> None:
         """Runs the complete data processing pipeline."""
         self.calculate_is_recoveries()
         self.perform_is_correction()
@@ -23,7 +23,7 @@ class Processor:
         self.perform_blank_subtraction()
         self.calculate_final_concentrations()
 
-    def calculate_is_recoveries(self):
+    def calculate_is_recoveries(self) -> None:
         """
         Calculates % ISTD recovery for each sample and each internal standard
         relative to the mean intensity of the calibration blank(s) (CalBlk).
@@ -77,7 +77,7 @@ class Processor:
                 else:
                     sample.is_recovery[is_name] = 100.0
 
-    def perform_is_correction(self):
+    def perform_is_correction(self) -> None:
         """Step 1: Normalizes analyte raw intensities by their assigned internal standard."""
         for sample in self.batch.samples:
             for analyte_name, raw_cps in sample.raw_intensities.items():
@@ -100,7 +100,7 @@ class Processor:
                     # If no IS assigned, raw CPS is the "corrected" intensity
                     sample.is_corrected_intensities[analyte_name] = raw_cps
 
-    def calibrate(self, weighting: Optional[str] = None):
+    def calibrate(self, weighting: Optional[str] = None) -> None:
         """Step 2: Fits calibration curves for each analyte."""
         default_wt = weighting or self.weighting
         for analyte_name, analyte in self.batch.analytes.items():
@@ -112,7 +112,7 @@ class Processor:
             model.fit()
             self.calibration_models[analyte_name] = model
 
-    def apply_calibration(self):
+    def apply_calibration(self) -> None:
         """Step 3: Converts IS-corrected intensities to instrument concentrations."""
         for sample in self.batch.samples:
             for analyte_name, model in self.calibration_models.items():
@@ -121,10 +121,10 @@ class Processor:
                     conc = model.calculate_concentration(intensity)
                     sample.instrument_concentrations[analyte_name] = conc
 
-    def perform_blank_subtraction(self):
+    def perform_blank_subtraction(self) -> None:
         """Step 4: Subtracts the average method blank from unknown samples by prep_group."""
         # Calculate average method blank concentrations by prep_group
-        avg_blank_concs: Dict[str, Dict[str, list]] = {}
+        avg_blank_concs: Dict[Optional[str], Dict[str, List[float]]] = {}
 
         for sample in self.batch.samples:
             if sample.sample_type == SampleType.METHOD_BLANK and not getattr(sample, "excluded", False):
@@ -137,7 +137,7 @@ class Processor:
                     avg_blank_concs[pg][analyte_name].append(conc)
 
         # Average them out
-        final_blank_concs: Dict[str, Dict[str, float]] = {}
+        final_blank_concs: Dict[Optional[str], Dict[str, float]] = {}
         for pg, analyte_data in avg_blank_concs.items():
             final_blank_concs[pg] = {}
             for analyte, concs in analyte_data.items():
@@ -155,7 +155,7 @@ class Processor:
                 for analyte_name, instr_conc in sample.instrument_concentrations.items():
                     sample.blank_corrected_concentrations[analyte_name] = instr_conc
 
-    def calculate_final_concentrations(self):
+    def calculate_final_concentrations(self) -> None:
         """Step 5: Applies dilution factor, final volume, and mass to get sample concentration."""
         from .models import SampleMatrix
 

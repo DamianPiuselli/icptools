@@ -41,10 +41,10 @@ def generate_synthetic_batch(
         matrix: SampleMatrix = SampleMatrix.LIQUID,
         prep_group: Optional[str] = None,
         requested_analytes: Optional[List[str]] = None,
-        mass=1.0,
-        vol=1.0,
-        df=1.0,
-    ):
+        mass: float = 1.0,
+        vol: float = 1.0,
+        df: float = 1.0,
+    ) -> None:
         sample = Sample(
             sample_id=sample_id,
             sample_type=stype,

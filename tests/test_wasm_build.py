@@ -26,3 +26,8 @@ def test_build_wasm_site_and_wheel_assets(tmp_path: Path) -> None:
         names = set(zf.namelist())
     assert "icptools/templates/report.html" in names
     assert "icptools/app/assets/theme.toml" in names
+    assert "icptools/utils.py" in names
+    assert "icptools/excel_styles.py" in names
+    assert "icptools/app/state.py" in names
+    assert "icptools/app/demos.py" in names
+    assert "icptools/app/tabs/tab_import.py" in names

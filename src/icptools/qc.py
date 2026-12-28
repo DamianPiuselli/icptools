@@ -9,6 +9,7 @@ from typing import Any, List, Optional, Tuple
 import pandas as pd
 
 from .models import Batch, SampleType
+from .utils import resolve_duplicate_parent
 
 
 @dataclass
@@ -123,20 +124,8 @@ class QCEvaluator:
             if not is_dup:
                 continue
 
-            # Determine parent sample
-            parent = None
-            if sample.parent_sample_id:
-                parent = self.batch.get_sample(sample.parent_sample_id)
-            else:
-                # Infer parent (e.g. 'LUJ004 BETA' -> 'LUJ004 ALPHA' or 'LUJ004')
-                name = sample.sample_name or sample.sample_id
-                if " beta" in name.lower():
-                    alpha_name = name.lower().replace(" beta", " alpha")
-                    parent = next((s for s in self.batch.samples if (s.sample_name or "").lower() == alpha_name), None)
-                elif "_dup" in sample.sample_id.lower():
-                    base_id = sample.sample_id.lower().replace("_dup", "")
-                    parent = self.batch.get_sample(base_id)
-
+            # Determine parent sample using canonical resolver
+            parent = resolve_duplicate_parent(self.batch, sample)
             if parent is None:
                 continue
 

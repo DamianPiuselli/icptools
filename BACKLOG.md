@@ -105,6 +105,6 @@ Roadmap for evolving **icptools** from a script-first ICP-MS/ICP-OES processing 
   - *Depends on:* PR 6.2
   - *Scope:* Long-format ICP-OES CSV/Excel parser; multi-isotope / multi-wavelength interference comparison and preferred-line selector; capture `Acq. Date-Time` and non-destructive `Rjct`; log–log curve toggle and unknown sample overlay in Tab 3.
 
-- [ ] **PR 6.4 — P3: Architecture, CLI & Report Localization**
+- [x] **PR 6.4 — P3: Architecture, Helper Deduplication, Strict Typing & Full CLI Parity**
   - *Depends on:* PR 6.3
-  - *Scope:* Split `streamlit_app.py`, `helpers.py`, and `reporting.py`; centralize ISTD/DUP/LoQ helpers; expand strict `mypy`; upgrade `icptools` CLI (`--profile`, `--recipe`, `--generic`, `--mode`, `--html`); add `EN`/`ES` report language option.
+  - *Scope:* Split `streamlit_app.py` (`app/state.py`, `app/demos.py`, `app/tabs/*.py`), `helpers.py`, and `reporting.py` (`excel_styles.py`); centralize ISTD/DUP/LoQ helpers in `icptools.utils`; expand strict `mypy` across `icptools` and `icptools.*`; upgrade `icptools` CLI (`--profile`, `--recipe`, `--generic`, `--mode`, `--html`, `diagnostics --fail-on-error`). *(Spanish report localization intentionally omitted per user preference.)*

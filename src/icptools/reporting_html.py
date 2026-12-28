@@ -21,7 +21,7 @@ from .diagnostics import run_diagnostics
 from .models import Batch, SampleMatrix, SampleType
 from .pipeline import Processor
 from .qc import get_qc_summary
-from .reporting import _get_loq_format_and_decimals
+from .utils import compute_sample_loq_and_value, format_loq_value
 
 _PALETTE: Tuple[str, ...] = (
     "#1D4ED8",
@@ -406,9 +406,6 @@ def render_html_report(
     has_solid = any(s.matrix == SampleMatrix.SOLID for s in unknowns)
     has_film = any(s.matrix == SampleMatrix.FILM for s in unknowns)
     unit_label = unit or ("mg/kg" if has_solid else ("ug" if has_film else "ug/L"))
-    liq_scale = 0.001 if unit_label == "mg/L" else 1.0
-    solid_scale = 0.001 if unit_label == "g/kg" else (0.0001 if unit_label == "% w/w" else 1.0)
-    film_scale = 0.001 if unit_label == "mg" else 1.0
 
     # Client rows with dynamic LoQ qualification and over-range flagging
     client_rows: List[Dict[str, Any]] = []
@@ -416,16 +413,7 @@ def render_html_report(
         cells: List[Dict[str, Any]] = []
         for a in target_analytes:
             inst_loq = float(loq_dict.get(a, 0.1))
-            fmt_str, dec = _get_loq_format_and_decimals(inst_loq)
-            if s.matrix == SampleMatrix.SOLID:
-                s_loq = ((inst_loq * (s.final_volume / 1000.0) * s.dilution_factor) / s.dry_mass) * solid_scale
-                val = s.final_concentrations.get(a, float("nan")) * solid_scale
-            elif s.matrix == SampleMatrix.FILM:
-                s_loq = (inst_loq * (s.final_volume / 1000.0) * s.dilution_factor) * film_scale
-                val = s.final_concentrations.get(a, float("nan")) * film_scale
-            else:
-                s_loq = inst_loq * s.dilution_factor * liq_scale
-                val = s.final_concentrations.get(a, float("nan")) * liq_scale
+            val, s_loq, dec = compute_sample_loq_and_value(s, a, inst_loq, unit_label)
 
             model = processor.calibration_models.get(a)
             inst_c = s.instrument_concentrations.get(a, 0.0)
@@ -433,8 +421,7 @@ def render_html_report(
                 model and model.fit_successful and model.max_std_conc > 0.0 and inst_c > model.max_std_conc
             )
             below_loq = bool(np.isnan(val) or val < s_loq)
-            display = f"< {s_loq:.{dec}f}" if below_loq else f"{val:.{dec}f}"
-            _ = fmt_str
+            display = format_loq_value(val, s_loq, dec)
             cells.append({"display": display, "below_loq": below_loq, "over_range": over_range})
         client_rows.append({"label": s.display_name, "matrix": s.matrix.value, "df": s.dilution_factor, "cells": cells})
 
