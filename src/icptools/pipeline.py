@@ -173,6 +173,9 @@ class Processor:
                 if sample.matrix == SampleMatrix.LIQUID:
                     # Final Conc (ug/L) = Instr Conc * Dilution Factor (ignore mass and volume)
                     final_conc = active_conc * sample.dilution_factor
+                elif sample.matrix == SampleMatrix.FILM:
+                    # Film/Filter/Swab: Total Mass (ug) = Instr Conc (ug/L) * (Final Volume (mL) / 1000) * Dilution Factor
+                    final_conc = active_conc * (sample.final_volume / 1000.0) * sample.dilution_factor
                 else:
                     # Solid: Final Conc (mg/kg) = (Instr Conc (ug/L) * (Final Volume (mL) / 1000) * Dilution Factor) / Dry Mass (g)
                     dry_m = sample.dry_mass

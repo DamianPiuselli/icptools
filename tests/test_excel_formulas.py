@@ -787,3 +787,115 @@ def test_excel_formulas_numerical_ground_truth_parity(tmp_path):
     # Row 17: Solid sample -> Col 11
     eval_sol = float(ws_eval.cell(row=17, column=11).value)
     assert eval_sol == pytest.approx(s_sol.final_concentrations["Cu63"], rel=1e-4)
+
+
+def test_excel_formulas_film_matrix_and_solid_high_units_libreoffice_parity(tmp_path):
+    """Verify SampleMatrix.FILM (ug & mg with MBLK) and SampleMatrix.SOLID (g/kg & % w/w) LibreOffice parity."""
+    # 1. Thin film (Pd105, 100 mL digestate, DF=10, with MBLK subtraction)
+    b_film = Batch(name="FilmParity")
+    b_film.add_analyte(Analyte("Pd105", "Pd", 105))
+    b_film.add_analyte(Analyte("Y89", "Y", 89, is_internal_standard=True))
+    b_film.analyte_to_is["Pd105"] = "Y89"
+    b_film.add_sample(
+        Sample(
+            "S0",
+            SampleType.BLANK,
+            known_concentrations={"Pd105": 0.0},
+            raw_intensities={"Pd105": 0.0, "Y89": 50000.0},
+        )
+    )
+    b_film.add_sample(
+        Sample(
+            "S1",
+            SampleType.STANDARD,
+            known_concentrations={"Pd105": 50.0},
+            raw_intensities={"Pd105": 25000.0, "Y89": 50000.0},
+        )
+    )
+    mblk = Sample(
+        "Bco_dig",
+        SampleType.METHOD_BLANK,
+        matrix=SampleMatrix.FILM,
+        prep_group="FILM_A",
+        final_volume=100.0,
+        dilution_factor=10.0,
+        raw_intensities={"Pd105": 500.0, "Y89": 50000.0},  # 1.0 ug/L
+    )
+    film = Sample(
+        "FILM_01",
+        SampleType.UNKNOWN,
+        matrix=SampleMatrix.FILM,
+        prep_group="FILM_A",
+        final_volume=100.0,
+        dilution_factor=10.0,
+        raw_intensities={"Pd105": 10500.0, "Y89": 50000.0},  # 21.0 ug/L -> net 20.0 * 0.1 * 10 = 20.0 ug
+    )
+    b_film.add_sample(mblk)
+    b_film.add_sample(film)
+    Processor(b_film).process()
+    assert film.final_concentrations["Pd105"] == pytest.approx(20.0)
+
+    film_ug = tmp_path / "film_ug.xlsx"
+    export_excel_formula_report(b_film, film_ug, instrument_loqs={"Pd105": 1.0})
+    wb_ug = _evaluate_with_libreoffice(film_ug)
+    ws_ug = wb_ug.active
+    for row in ws_ug.iter_rows(values_only=True):
+        for v in row:
+            assert not any(tok in str(v or "") for tok in ("#VALUE!", "#REF!", "#DIV/0!", "#NAME?", "#N/A", "Err:"))
+    # Find client report row for FILM_01
+    client_vals_ug = [
+        ws_ug.cell(r, 2).value for r in range(1, ws_ug.max_row + 1) if ws_ug.cell(r, 1).value == "FILM_01"
+    ]
+    assert float(client_vals_ug[-1]) == pytest.approx(20.0, rel=1e-4)
+
+    film_mg = tmp_path / "film_mg.xlsx"
+    export_excel_formula_report(b_film, film_mg, instrument_loqs={"Pd105": 1.0}, unit="mg", decimals=4)
+    wb_mg = _evaluate_with_libreoffice(film_mg)
+    ws_mg = wb_mg.active
+    client_vals_mg = [
+        ws_mg.cell(r, 2).value for r in range(1, ws_mg.max_row + 1) if ws_mg.cell(r, 1).value == "FILM_01"
+    ]
+    assert float(client_vals_mg[-1]) == pytest.approx(0.02, rel=1e-4)
+
+    # 2. High-concentration solid ore in g/kg and % w/w
+    b_ore = Batch(name="OreParity")
+    b_ore.add_analyte(Analyte("Fe56", "Fe", 56))
+    b_ore.add_analyte(Analyte("Sc45", "Sc", 45, is_internal_standard=True))
+    b_ore.analyte_to_is["Fe56"] = "Sc45"
+    b_ore.add_sample(
+        Sample(
+            "S0", SampleType.BLANK, known_concentrations={"Fe56": 0.0}, raw_intensities={"Fe56": 0.0, "Sc45": 50000.0}
+        )
+    )
+    b_ore.add_sample(
+        Sample(
+            "S1",
+            SampleType.STANDARD,
+            known_concentrations={"Fe56": 1000.0},
+            raw_intensities={"Fe56": 50000.0, "Sc45": 50000.0},
+        )
+    )
+    # 0.1 g, 50 mL, DF=100, instr=1000 ug/L -> (1000 * 0.05 * 100) / 0.1 = 50000 mg/kg = 50 g/kg = 5 % w/w
+    ore = Sample(
+        "ORE_01",
+        SampleType.UNKNOWN,
+        matrix=SampleMatrix.SOLID,
+        mass=0.1,
+        final_volume=50.0,
+        dilution_factor=100.0,
+        raw_intensities={"Fe56": 50000.0, "Sc45": 50000.0},
+    )
+    b_ore.add_sample(ore)
+    Processor(b_ore).process()
+    assert ore.final_concentrations["Fe56"] == pytest.approx(50000.0)
+
+    for unit_lbl, expected_val in [("g/kg", 50.0), ("% w/w", 5.0)]:
+        out_p = tmp_path / f"ore_{unit_lbl.replace('/', '_').replace(' ', '_').replace('%', 'pct')}.xlsx"
+        export_excel_formula_report(b_ore, out_p, instrument_loqs={"Fe56": 10.0}, unit=unit_lbl)
+        wb_o = _evaluate_with_libreoffice(out_p)
+        ws_o = wb_o.active
+        for row in ws_o.iter_rows(values_only=True):
+            for v in row:
+                assert not any(tok in str(v or "") for tok in ("#VALUE!", "#REF!", "#DIV/0!", "#NAME?", "#N/A", "Err:"))
+        cvals = [ws_o.cell(r, 2).value for r in range(1, ws_o.max_row + 1) if ws_o.cell(r, 1).value == "ORE_01"]
+        assert float(cvals[-1]) == pytest.approx(expected_val, rel=1e-4)

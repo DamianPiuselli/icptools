@@ -30,13 +30,16 @@ from icptools.app.guidance import (
 from icptools.app.helpers import (
     DemoBundle,
     DemoKey,
+    apply_bulk_prep_to_df,
     auto_assign_best_istds,
+    auto_exclude_washes_in_df,
     build_analyte_method_df,
     build_calibration_matrix_df,
     build_calibration_points_df,
     build_client_preview_df,
     build_demo_dataset,
     build_generic_column_roles_df,
+    build_qc_targets_df,
     build_samples_editor_df,
     build_standard_mix_matrix,
     evaluate_calibration_cue,
@@ -49,11 +52,16 @@ from icptools.app.helpers import (
     extract_calibration_concentrations_from_batch,
     extract_calibration_matrix_from_df,
     extract_generic_column_roles_from_df,
+    extract_qc_targets_from_df,
     extract_sample_overrides_from_df,
     get_calibration_standards,
     load_batch_from_bytes,
+    merge_calibration_matrices,
+    merge_qc_targets_into_overrides,
     parse_calibration_file_to_matrix,
+    populate_qc_targets_from_standard,
     suggest_loqs_from_blanks,
+    suggest_loqs_from_lowest_std,
 )
 from icptools.calibration import VALID_WEIGHTINGS
 from icptools.diagnostics import DiagnosticAlert, diagnostics_to_dataframe, run_diagnostics
@@ -315,9 +323,12 @@ def _init_defaults() -> None:
         st.session_state["cal_editor_nonce"] = 0
         st.session_state["method_editor_nonce"] = 0
         st.session_state["loq_editor_nonce"] = 0
+        st.session_state["qc_targets_nonce"] = 0
         st.session_state["instrument_loqs"] = {}
         st.session_state["report_mode"] = "standard"
         st.session_state["unit"] = None
+        st.session_state["report_analytes"] = []
+        st.session_state["report_prep_groups"] = []
         st.session_state["high_analytes"] = []
         st.session_state["low_analytes"] = []
         st.session_state["high_units"] = "mg/L"
@@ -364,9 +375,12 @@ def _apply_recipe_to_state(recipe: RunRecipe) -> None:
     st.session_state["cal_editor_nonce"] = int(st.session_state.get("cal_editor_nonce", 0)) + 1
     st.session_state["method_editor_nonce"] = int(st.session_state.get("method_editor_nonce", 0)) + 1
     st.session_state["loq_editor_nonce"] = int(st.session_state.get("loq_editor_nonce", 0)) + 1
+    st.session_state["qc_targets_nonce"] = int(st.session_state.get("qc_targets_nonce", 0)) + 1
     st.session_state["instrument_loqs"] = dict(recipe.instrument_loqs)
     st.session_state["report_mode"] = recipe.report_mode
     st.session_state["unit"] = recipe.unit
+    st.session_state["report_analytes"] = list(recipe.analytes)
+    st.session_state["report_prep_groups"] = list(recipe.prep_groups)
     st.session_state["high_analytes"] = list(recipe.high_analytes)
     st.session_state["low_analytes"] = list(recipe.low_analytes)
     st.session_state["high_units"] = recipe.high_units
@@ -467,11 +481,14 @@ def _clear_file_specific_overrides() -> None:
     st.session_state["excluded_samples"] = []
     st.session_state["excluded_cal_points"] = {}
     st.session_state["sample_overrides"] = []
+    st.session_state["report_analytes"] = []
+    st.session_state["report_prep_groups"] = []
     st.session_state["col_map_nonce"] = int(st.session_state.get("col_map_nonce", 0)) + 1
     st.session_state["samples_editor_nonce"] = int(st.session_state.get("samples_editor_nonce", 0)) + 1
     st.session_state["cal_editor_nonce"] = int(st.session_state.get("cal_editor_nonce", 0)) + 1
     st.session_state["method_editor_nonce"] = int(st.session_state.get("method_editor_nonce", 0)) + 1
     st.session_state["loq_editor_nonce"] = int(st.session_state.get("loq_editor_nonce", 0)) + 1
+    st.session_state["qc_targets_nonce"] = int(st.session_state.get("qc_targets_nonce", 0)) + 1
 
 
 def _build_current_recipe(
@@ -512,6 +529,8 @@ def _build_current_recipe(
         instrument_loqs=dict(st.session_state["instrument_loqs"]),
         report_mode=st.session_state["report_mode"],
         unit=st.session_state["unit"],
+        analytes=list(st.session_state["report_analytes"]),
+        prep_groups=list(st.session_state["report_prep_groups"]),
         high_analytes=list(st.session_state["high_analytes"]),
         low_analytes=list(st.session_state["low_analytes"]),
         high_units=str(st.session_state["high_units"]),
@@ -1179,6 +1198,95 @@ def main() -> None:
                 st.subheader("Sample preparation, client names & non-destructive exclusions")
                 samples_nonce = int(st.session_state.get("samples_editor_nonce", 0))
                 editor_df = build_samples_editor_df(batch)
+
+                with st.expander("Bulk prep & quick triage", expanded=False, icon=":material/bolt:"):
+                    st.caption(FIELD_HELP["bulk_prep"])
+                    bk1, bk2, bk3, bk4 = st.columns(4)
+                    bulk_scope = bk1.selectbox(
+                        "Target rows",
+                        options=["UNK", "MBLK", "ALL"],
+                        format_func=lambda v: {"UNK": "Unknowns (UNK)", "MBLK": "Method Blanks", "ALL": "All active"}[
+                            v
+                        ],
+                        key="bulk_scope",
+                    )
+                    bulk_filter = bk2.text_input("Name contains (optional)", value="", key="bulk_name_filter")
+                    bulk_matrix_sel = bk3.selectbox(
+                        "Set Matrix",
+                        options=["(Keep)"] + [m.value for m in SampleMatrix],
+                        key="bulk_matrix",
+                    )
+                    bulk_pg_in = bk4.text_input("Set Prep Group (optional)", value="", key="bulk_prep_group")
+
+                    bm1, bm2, bm3, bm4 = st.columns(4)
+                    bulk_mass = bm1.number_input(
+                        "Mass (g) (0 = keep)", min_value=0.0, value=0.0, format="%.4f", key="bulk_mass"
+                    )
+                    bulk_moist_mode = bm2.selectbox(
+                        "Moisture input", options=["(Keep)", "% Humidity", "% Solids"], key="bulk_moist_mode"
+                    )
+                    bulk_moist_val = bm2.number_input(
+                        "Moisture / Solids (%)",
+                        min_value=0.0,
+                        max_value=100.0,
+                        value=0.0,
+                        format="%.1f",
+                        key="bulk_moist_val",
+                    )
+                    bulk_vol = bm3.number_input(
+                        "Vol (mL) (0 = keep)", min_value=0.0, value=0.0, format="%.1f", key="bulk_vol"
+                    )
+                    bulk_df = bm4.number_input("DF (0 = keep)", min_value=0.0, value=0.0, format="%.2f", key="bulk_df")
+
+                    ba1, ba2, _ = st.columns([1.3, 1.4, 2.5])
+                    if ba1.button("Apply bulk prep", key="btn_apply_bulk_prep", icon=":material/bolt:"):
+                        hum_arg: Optional[float] = None
+                        if bulk_moist_mode == "% Humidity" and 0.0 <= float(bulk_moist_val) < 100.0:
+                            hum_arg = float(bulk_moist_val)
+                        elif bulk_moist_mode == "% Solids" and 0.0 < float(bulk_moist_val) <= 100.0:
+                            hum_arg = round(100.0 - float(bulk_moist_val), 6)
+                        updated_df, n_upd = apply_bulk_prep_to_df(
+                            editor_df,
+                            sample_type_filter=str(bulk_scope or "UNK"),
+                            name_contains=str(bulk_filter),
+                            matrix=None if bulk_matrix_sel in (None, "(Keep)") else str(bulk_matrix_sel),
+                            prep_group=bulk_pg_in.strip() or None,
+                            mass=float(bulk_mass) if float(bulk_mass) > 0.0 else None,
+                            percent_humidity=hum_arg,
+                            final_volume=float(bulk_vol) if float(bulk_vol) > 0.0 else None,
+                            dilution_factor=float(bulk_df) if float(bulk_df) > 0.0 else None,
+                        )
+                        if n_upd > 0:
+                            excl_ids, overrides = extract_sample_overrides_from_df(
+                                batch,
+                                updated_df,
+                                base_batch=base_batch,
+                                existing_overrides=st.session_state["sample_overrides"],
+                            )
+                            st.session_state["excluded_samples"] = excl_ids
+                            st.session_state["sample_overrides"] = overrides
+                            st.session_state["samples_editor_nonce"] = samples_nonce + 1
+                            st.session_state["_pending_toast"] = f"Applied bulk prep to {n_upd} sample(s)."
+                            st.rerun()
+                        else:
+                            st.info("No matching active rows found for bulk prep.")
+                    if ba2.button("Auto-exclude washes", key="btn_auto_exclude_washes", icon=":material/filter_alt:"):
+                        washed_df, n_wash = auto_exclude_washes_in_df(batch, editor_df)
+                        if n_wash > 0:
+                            excl_ids, overrides = extract_sample_overrides_from_df(
+                                batch,
+                                washed_df,
+                                base_batch=base_batch,
+                                existing_overrides=st.session_state["sample_overrides"],
+                            )
+                            st.session_state["excluded_samples"] = excl_ids
+                            st.session_state["sample_overrides"] = overrides
+                            st.session_state["samples_editor_nonce"] = samples_nonce + 1
+                            st.session_state["_pending_toast"] = f"Excluded {n_wash} wash/rinse sample(s)."
+                            st.rerun()
+                        else:
+                            st.info("No unexcluded wash/rinse samples detected.")
+
                 edited = st.data_editor(
                     editor_df,
                     hide_index=True,
@@ -1204,10 +1312,16 @@ def main() -> None:
                     )
                 b1, b2, _ = st.columns([1.2, 1.2, 3.0])
                 if b1.button("Apply sample edits", type="primary", icon=":material/save:"):
-                    excl_ids, overrides = extract_sample_overrides_from_df(batch, edited, base_batch=base_batch)
+                    excl_ids, overrides = extract_sample_overrides_from_df(
+                        batch,
+                        edited,
+                        base_batch=base_batch,
+                        existing_overrides=st.session_state["sample_overrides"],
+                    )
                     st.session_state["excluded_samples"] = excl_ids
                     st.session_state["sample_overrides"] = overrides
                     st.session_state["samples_editor_nonce"] = samples_nonce + 1
+                    st.session_state["qc_targets_nonce"] = int(st.session_state.get("qc_targets_nonce", 0)) + 1
                     st.session_state["_pending_toast"] = "Updated sample preparation & exclusions."
                     st.rerun()
                 if b2.button("Reset exclusions", icon=":material/restart_alt:"):
@@ -1226,6 +1340,8 @@ def main() -> None:
                             final_volume=ov.final_volume,
                             dilution_factor=ov.dilution_factor,
                             parent_sample_id=ov.parent_sample_id,
+                            expected_concentrations=dict(ov.expected_concentrations),
+                            spike_concentrations=dict(ov.spike_concentrations),
                         )
                         for ov in st.session_state["sample_overrides"]
                     ]
@@ -1253,6 +1369,19 @@ def main() -> None:
 
                 with st.container(border=True):
                     st.subheader("Quick-populate calibration matrix")
+                    cal_write_lbl = st.radio(
+                        "Matrix write mode",
+                        options=["Merge (preserve other standards/analytes)", "Replace entire matrix"],
+                        horizontal=True,
+                        key="tab2_cal_write_mode",
+                        help=FIELD_HELP["cal_write_mode"],
+                    )
+                    cal_write_mode: Literal["replace", "merge_overwrite"] = (
+                        "replace" if cal_write_lbl == "Replace entire matrix" else "merge_overwrite"
+                    )
+                    existing_eff_mat = st.session_state[
+                        "calibration_concentrations"
+                    ] or extract_calibration_concentrations_from_batch(batch)
                     has_prof_cal = bool(
                         active_profile is not None
                         and (active_profile.calibration_table or active_profile.calibration_mix_name)
@@ -1284,10 +1413,13 @@ def main() -> None:
                                         "Confirm CalBlk/CalStd types and Levels in Tab 1."
                                     )
                                 else:
-                                    st.session_state["calibration_concentrations"] = cal_mat
-                                    st.session_state["standard_mix_name"] = None
-                                    st.session_state["standard_mix_mode"] = "nominal"
-                                    st.session_state["standard_mix_levels"] = {}
+                                    st.session_state["calibration_concentrations"] = merge_calibration_matrices(
+                                        existing_eff_mat, cal_mat, mode=cal_write_mode
+                                    )
+                                    if cal_write_mode == "replace":
+                                        st.session_state["standard_mix_name"] = None
+                                        st.session_state["standard_mix_mode"] = "nominal"
+                                        st.session_state["standard_mix_levels"] = {}
                                     if istd_updates:
                                         st.session_state["analyte_to_is"] = {
                                             **st.session_state["analyte_to_is"],
@@ -1372,7 +1504,9 @@ def main() -> None:
                                 st.session_state["standard_mix_name"] = sel_mix_key
                                 st.session_state["standard_mix_mode"] = mix_mode
                                 st.session_state["standard_mix_levels"] = lvl_map
-                                st.session_state["calibration_concentrations"] = gen_mat
+                                st.session_state["calibration_concentrations"] = merge_calibration_matrices(
+                                    existing_eff_mat, gen_mat, mode=cal_write_mode
+                                )
                                 st.session_state["cal_editor_nonce"] = cal_nonce + 1
                                 st.session_state["_pending_toast"] = (
                                     f"Generated matrix from {sel_mix_key} for {len(gen_mat)} standard(s)."
@@ -1514,7 +1648,7 @@ def main() -> None:
                             "Unsaved table edits — click Apply below before switching tabs.",
                             icon=":material/edit_note:",
                         )
-                    mm1, mm2, mm3, _ = st.columns([1.4, 1.4, 1.4, 1.2])
+                    mm1, mm2, mm3, mm4 = st.columns([1.3, 1.3, 1.3, 1.3])
                     if mm1.button(
                         "Apply analyte settings",
                         type="primary",
@@ -1556,6 +1690,21 @@ def main() -> None:
                             st.rerun()
                         else:
                             st.info("Need ≥ 2 calibration blanks (CalBlk) to estimate blank-based LoQs.")
+                    if mm4.button(
+                        "Set LoQ = lowest std",
+                        icon=":material/vertical_align_bottom:",
+                        key="btn_tab2_loq_lowest_std",
+                        help=FIELD_HELP["loq_lowest_std"],
+                    ):
+                        low_loqs = suggest_loqs_from_lowest_std(batch)
+                        if low_loqs:
+                            st.session_state["instrument_loqs"] = {**st.session_state["instrument_loqs"], **low_loqs}
+                            st.session_state["method_editor_nonce"] = method_nonce + 1
+                            st.session_state["loq_editor_nonce"] = int(st.session_state.get("loq_editor_nonce", 0)) + 1
+                            st.session_state["_pending_toast"] = f"Set lowest-std LoQs for {len(low_loqs)} analyte(s)."
+                            st.rerun()
+                        else:
+                            st.info("No positive calibration standards found to derive LoQs.")
 
                 with st.expander("Save current setup as LabProfile (.toml)", expanded=False, icon=":material/badge:"):
                     st.caption(FIELD_HELP["lab_profile_export"])
@@ -1732,6 +1881,92 @@ def main() -> None:
                         )
                         st.rerun()
 
+                qc_targets_df = build_qc_targets_df(batch)
+                if not qc_targets_df.empty:
+                    has_empty_qc = any(
+                        not (s.expected_concentrations or s.known_concentrations)
+                        if s.sample_type == SampleType.QC
+                        else not s.spike_concentrations
+                        for s in batch.samples
+                        if not s.excluded and s.sample_type in (SampleType.QC, SampleType.SPIKE)
+                    )
+                    with st.expander(
+                        "QC & Matrix Spike targets (ug/L)",
+                        expanded=has_empty_qc,
+                        icon=":material/target:",
+                    ):
+                        st.caption(FIELD_HELP["qc_targets"])
+                        stds_for_qc = [
+                            s for s in get_calibration_standards(batch) if s.sample_type == SampleType.STANDARD
+                        ]
+                        qc_nonce = int(st.session_state.get("qc_targets_nonce", 0))
+                        if stds_for_qc:
+                            qf1, qf2, _ = st.columns([1.4, 1.4, 2.2])
+                            src_std_id = qf1.selectbox(
+                                "Copy concentrations from standard",
+                                options=[s.sample_id for s in stds_for_qc],
+                                key=f"qc_copy_std_{qc_nonce}",
+                            )
+                            if (
+                                qf2.button(
+                                    "Fill QC rows from standard",
+                                    key="btn_fill_qc_from_std",
+                                    icon=":material/content_copy:",
+                                )
+                                and src_std_id is not None
+                            ):
+                                qc_only_ids = [
+                                    str(r["Sample ID"])
+                                    for _, r in qc_targets_df.iterrows()
+                                    if str(r["Type"]) == SampleType.QC.value
+                                ]
+                                populated = populate_qc_targets_from_standard(batch, qc_only_ids, src_std_id)
+                                if populated:
+                                    st.session_state["sample_overrides"] = merge_qc_targets_into_overrides(
+                                        st.session_state["sample_overrides"], populated, {}
+                                    )
+                                    st.session_state["qc_targets_nonce"] = qc_nonce + 1
+                                    st.session_state["_pending_toast"] = (
+                                        f"Filled {len(populated)} QC row(s) from {src_std_id}."
+                                    )
+                                    st.rerun()
+
+                        qc_col_cfg: Dict[str, Any] = {
+                            "Sample ID": st.column_config.TextColumn("Sample ID", disabled=True),
+                            "Type": st.column_config.TextColumn("Type", disabled=True),
+                            "Parent ID": st.column_config.TextColumn("Parent ID", disabled=True),
+                        }
+                        for c_name in qc_targets_df.columns:
+                            if c_name not in qc_col_cfg:
+                                qc_col_cfg[str(c_name)] = st.column_config.NumberColumn(
+                                    str(c_name), min_value=0.0, format="%.4g"
+                                )
+                        edited_qc_targets = st.data_editor(
+                            qc_targets_df,
+                            hide_index=True,
+                            width="stretch",
+                            key=f"qc_targets_editor_{qc_nonce}",
+                            column_config=qc_col_cfg,
+                        )
+                        if _df_has_unsaved_changes(qc_targets_df, edited_qc_targets):
+                            st.info(
+                                "Unsaved table edits — click Apply below before switching tabs.",
+                                icon=":material/edit_note:",
+                            )
+                        if st.button(
+                            "Apply QC targets",
+                            type="primary",
+                            icon=":material/save:",
+                            key="btn_apply_qc_targets",
+                        ):
+                            exp_map, spk_map = extract_qc_targets_from_df(batch, edited_qc_targets)
+                            st.session_state["sample_overrides"] = merge_qc_targets_into_overrides(
+                                st.session_state["sample_overrides"], exp_map, spk_map
+                            )
+                            st.session_state["qc_targets_nonce"] = qc_nonce + 1
+                            st.session_state["_pending_toast"] = "Saved QC & Matrix Spike target concentrations."
+                            st.rerun()
+
                 k1, k2, k3 = st.columns(3)
                 n_qc_tot = len(qc_df)
                 n_qc_pass = int((qc_df["Status"] == "PASS").sum()) if not qc_df.empty else 0
@@ -1798,7 +2033,7 @@ def main() -> None:
                             st.session_state["low_analytes"] = list(l_sel)
                             st.rerun()
                     else:
-                        u_opts = ["Auto", "ug/L", "mg/L", "mg/kg"]
+                        u_opts = ["Auto", "ug/L", "mg/L", "mg/kg", "g/kg", "% w/w", "ug", "mg"]
                         cur_u = st.session_state["unit"] or "Auto"
                         sel_u = st.selectbox(
                             "Output unit", options=u_opts, index=u_opts.index(cur_u) if cur_u in u_opts else 0
@@ -1807,6 +2042,40 @@ def main() -> None:
                         if new_u != st.session_state["unit"]:
                             st.session_state["unit"] = new_u
                             st.rerun()
+
+                    avail_prep_groups = sorted(
+                        {
+                            str(s.prep_group).strip()
+                            for s in batch.samples
+                            if not s.excluded and s.prep_group and str(s.prep_group).strip()
+                        }
+                    )
+                    if st.session_state["report_mode"] != "split_dilution" or avail_prep_groups:
+                        oc1, oc2 = st.columns(2)
+                        if st.session_state["report_mode"] != "split_dilution":
+                            sel_rep_an = oc1.multiselect(
+                                "Reported analytes (blank = all)",
+                                options=quant_analytes,
+                                default=[a for a in st.session_state["report_analytes"] if a in quant_analytes],
+                                help=FIELD_HELP["report_analytes"],
+                                key="tab5_report_analytes",
+                            )
+                            if list(sel_rep_an) != st.session_state["report_analytes"]:
+                                st.session_state["report_analytes"] = list(sel_rep_an)
+                                st.rerun()
+                        if avail_prep_groups:
+                            sel_pgs = oc2.multiselect(
+                                "Filter by Prep Group (blank = all)",
+                                options=avail_prep_groups,
+                                default=[
+                                    pg for pg in st.session_state["report_prep_groups"] if pg in avail_prep_groups
+                                ],
+                                help=FIELD_HELP["report_prep_groups"],
+                                key="tab5_report_prep_groups",
+                            )
+                            if list(sel_pgs) != st.session_state["report_prep_groups"]:
+                                st.session_state["report_prep_groups"] = list(sel_pgs)
+                                st.rerun()
 
                 st.subheader("Instrumental LoQs (ug/L)")
                 loq_nonce = int(st.session_state.get("loq_editor_nonce", 0))
@@ -1832,7 +2101,7 @@ def main() -> None:
                     st.info(
                         "Unsaved table edits — click Apply below before switching tabs.", icon=":material/edit_note:"
                     )
-                lc_a, lc_b, _ = st.columns([1.1, 1.3, 3.0])
+                lc_a, lc_b, lc_c, _ = st.columns([1.1, 1.3, 1.3, 1.5])
                 if lc_a.button("Apply LoQs", type="primary", icon=":material/save:"):
                     st.session_state["instrument_loqs"] = {
                         str(r["Analyte"]): float(r["Instrument LoQ (ug/L)"]) for _, r in edited_loqs.iterrows()
@@ -1852,6 +2121,23 @@ def main() -> None:
                         st.rerun()
                     else:
                         st.info("Need ≥ 2 calibration blanks (CalBlk) to estimate blank-based LoQs.")
+                if lc_c.button(
+                    "Set LoQ = lowest std",
+                    icon=":material/vertical_align_bottom:",
+                    key="btn_tab5_loq_lowest_std",
+                    help=FIELD_HELP["loq_lowest_std"],
+                ):
+                    low_loqs = suggest_loqs_from_lowest_std(batch)
+                    if low_loqs:
+                        st.session_state["instrument_loqs"] = {**st.session_state["instrument_loqs"], **low_loqs}
+                        st.session_state["method_editor_nonce"] = (
+                            int(st.session_state.get("method_editor_nonce", 0)) + 1
+                        )
+                        st.session_state["loq_editor_nonce"] = loq_nonce + 1
+                        st.session_state["_pending_toast"] = f"Set lowest-std LoQs for {len(low_loqs)} analyte(s)."
+                        st.rerun()
+                    else:
+                        st.info("No positive calibration standards found to derive LoQs.")
 
                 st.subheader("Client report preview")
                 preview_df = build_client_preview_df(
@@ -1859,6 +2145,8 @@ def main() -> None:
                     proc,
                     instrument_loqs=st.session_state["instrument_loqs"],
                     unit=st.session_state["unit"],
+                    analytes=st.session_state["report_analytes"] or None,
+                    prep_groups=st.session_state["report_prep_groups"] or None,
                     report_mode=st.session_state["report_mode"],
                     high_analytes=st.session_state["high_analytes"],
                     low_analytes=st.session_state["low_analytes"],

@@ -16,6 +16,7 @@ class SampleType(Enum):
 class SampleMatrix(Enum):
     LIQUID = "Liquid"
     SOLID = "Solid"
+    FILM = "Film"
 
 
 @dataclass

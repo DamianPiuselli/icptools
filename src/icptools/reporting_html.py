@@ -259,6 +259,7 @@ def render_html_report(
     instrument_loqs: Optional[Dict[str, float]] = None,
     unit: Optional[str] = None,
     analytes: Optional[List[str]] = None,
+    samples: Optional[List[str]] = None,
     is_limits: Tuple[float, float] = (70.0, 120.0),
     qc_limits: Optional[Any] = None,
     notes: Optional[str] = None,
@@ -284,10 +285,18 @@ def render_html_report(
 
     active_samples = [s for s in batch.samples if not s.excluded]
     excluded_count = sum(1 for s in batch.samples if s.excluded)
-    unknowns = [s for s in active_samples if s.sample_type == SampleType.UNKNOWN]
+    allowed_ids = set(samples) if samples is not None else None
+    unknowns = [
+        s
+        for s in active_samples
+        if s.sample_type == SampleType.UNKNOWN and (allowed_ids is None or s.sample_id in allowed_ids)
+    ]
     has_solid = any(s.matrix == SampleMatrix.SOLID for s in unknowns)
-    unit_label = unit or ("mg/kg" if has_solid else "ug/L")
+    has_film = any(s.matrix == SampleMatrix.FILM for s in unknowns)
+    unit_label = unit or ("mg/kg" if has_solid else ("ug" if has_film else "ug/L"))
     liq_scale = 0.001 if unit_label == "mg/L" else 1.0
+    solid_scale = 0.001 if unit_label == "g/kg" else (0.0001 if unit_label == "% w/w" else 1.0)
+    film_scale = 0.001 if unit_label == "mg" else 1.0
 
     # Client rows with dynamic LoQ qualification and over-range flagging
     client_rows: List[Dict[str, Any]] = []
@@ -297,8 +306,11 @@ def render_html_report(
             inst_loq = float(loq_dict.get(a, 0.1))
             fmt_str, dec = _get_loq_format_and_decimals(inst_loq)
             if s.matrix == SampleMatrix.SOLID:
-                s_loq = (inst_loq * (s.final_volume / 1000.0) * s.dilution_factor) / s.dry_mass
-                val = s.final_concentrations.get(a, float("nan"))
+                s_loq = ((inst_loq * (s.final_volume / 1000.0) * s.dilution_factor) / s.dry_mass) * solid_scale
+                val = s.final_concentrations.get(a, float("nan")) * solid_scale
+            elif s.matrix == SampleMatrix.FILM:
+                s_loq = (inst_loq * (s.final_volume / 1000.0) * s.dilution_factor) * film_scale
+                val = s.final_concentrations.get(a, float("nan")) * film_scale
             else:
                 s_loq = inst_loq * s.dilution_factor * liq_scale
                 val = s.final_concentrations.get(a, float("nan")) * liq_scale

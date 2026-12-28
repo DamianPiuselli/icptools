@@ -261,3 +261,41 @@ def test_generic_infer_bare_elements_explicit_roles_and_gas_mode_istd() -> None:
     )
     assert batch_demote.analytes["Sc45"].is_internal_standard is False
     assert batch_demote.analytes["Rh103"].is_internal_standard is True
+
+
+def test_prep_parser_client_name_percent_solids_film_and_dup_spike() -> None:
+    from icptools import SampleMatrix
+
+    batch = Batch("PrepExtended")
+    batch.add_sample(Sample("23-2026-1", SampleType.UNKNOWN))
+    batch.add_sample(Sample("SLUDGE_1", SampleType.UNKNOWN))
+    batch.add_sample(Sample("FILM_1", SampleType.UNKNOWN))
+    batch.add_sample(Sample("SLUDGE_1_MS", SampleType.UNKNOWN))
+
+    prep_csv = (
+        "Sample ID,Client Name,Matrix,Mass (g),% Solids,Vol (mL),DF,Prep Group,Type,Parent ID\n"
+        "23-2026-1,FLO-033 ENS2-1,Solid,0.1005,,50.0,50.0,GIRAFFE,Sample,\n"
+        "SLUDGE_1,,Solid,0.5000,38.4,100.0,10.0,LODOS,Sample,\n"
+        "FILM_1,Gold Slide A,Film,,100.0,100.0,10.0,PALADIO,Sample,\n"
+        "SLUDGE_1_MS,,Solid,0.5000,38.4,100.0,10.0,LODOS,SPIKE,SLUDGE_1\n"
+    ).encode("utf-8")
+
+    apply_sample_prep(batch, prep_csv, filename="prep_ext.csv")
+
+    s_ore = batch.get_sample("23-2026-1")
+    assert s_ore.client_name == "FLO-033 ENS2-1"
+    assert s_ore.matrix == SampleMatrix.SOLID
+    assert s_ore.mass == pytest.approx(0.1005)
+    assert s_ore.prep_group == "GIRAFFE"
+
+    s_sludge = batch.get_sample("SLUDGE_1")
+    assert s_sludge.percent_humidity == pytest.approx(61.6)
+
+    s_film = batch.get_sample("FILM_1")
+    assert s_film.matrix == SampleMatrix.FILM
+    assert s_film.client_name == "Gold Slide A"
+    assert s_film.final_volume == pytest.approx(100.0)
+
+    s_ms = batch.get_sample("SLUDGE_1_MS")
+    assert s_ms.sample_type == SampleType.SPIKE
+    assert s_ms.parent_sample_id == "SLUDGE_1"

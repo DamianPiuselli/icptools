@@ -533,3 +533,80 @@ def test_run_recipe_explicit_istd_unassignment_and_roundtrip() -> None:
     script_src = reloaded.generate_python_script(counts_filename="counts.xlsx", cal_filename=None)
     ast.parse(script_src)
     assert "qc_limits=recipe.qc_limits" in script_src
+
+
+def test_run_recipe_qc_targets_inline_table_and_prep_groups_roundtrip(tmp_path: Path) -> None:
+    recipe = RunRecipe(
+        batch_name="ScopedQCRun",
+        prep_groups=["GIRAFFE"],
+        analytes=["Cr52", "Fe 238.204"],
+        sample_overrides=[
+            SampleOverride(
+                sample_id="CCV_1",
+                sample_type="QC",
+                expected_concentrations={"Cr52": 10.0, "Fe 238.204": 25.0},
+            ),
+            SampleOverride(
+                sample_id="U1_MS",
+                sample_type="SPIKE",
+                parent_sample_id="U1",
+                spike_concentrations={"Cr52": 5.0},
+            ),
+        ],
+    )
+    toml_txt = recipe.to_toml()
+    assert 'prep_groups = ["GIRAFFE"]' in toml_txt
+    reloaded = RunRecipe.from_toml_text(toml_txt)
+    assert reloaded.prep_groups == ["GIRAFFE"]
+    assert reloaded.sample_overrides[0].expected_concentrations == {"Cr52": 10.0, "Fe 238.204": 25.0}
+    assert reloaded.sample_overrides[1].spike_concentrations == {"Cr52": 5.0}
+
+    b = Batch("ScopedQCRun")
+    b.add_analyte(Analyte("Cr52", "Cr", 52))
+    b.add_analyte(Analyte("Fe 238.204", "Fe", 0))
+    b.add_analyte(Analyte("Rh103", "Rh", 103, is_internal_standard=True))
+    b.analyte_to_is = {"Cr52": "Rh103", "Fe 238.204": "Rh103"}
+    b.add_sample(
+        Sample(
+            "S0",
+            SampleType.BLANK,
+            known_concentrations={"Cr52": 0.0, "Fe 238.204": 0.0},
+            raw_intensities={"Cr52": 0.0, "Fe 238.204": 0.0, "Rh103": 50000.0},
+        )
+    )
+    b.add_sample(
+        Sample(
+            "S1",
+            SampleType.STANDARD,
+            known_concentrations={"Cr52": 20.0, "Fe 238.204": 50.0},
+            raw_intensities={"Cr52": 10000.0, "Fe 238.204": 25000.0, "Rh103": 50000.0},
+        )
+    )
+    b.add_sample(
+        Sample("CCV_1", SampleType.QC, raw_intensities={"Cr52": 5000.0, "Fe 238.204": 12500.0, "Rh103": 50000.0})
+    )
+    b.add_sample(
+        Sample(
+            "U1",
+            SampleType.UNKNOWN,
+            prep_group="GIRAFFE",
+            raw_intensities={"Cr52": 2500.0, "Fe 238.204": 5000.0, "Rh103": 50000.0},
+        )
+    )
+    b.add_sample(
+        Sample(
+            "U1_MS",
+            SampleType.SPIKE,
+            prep_group="GIRAFFE",
+            raw_intensities={"Cr52": 5000.0, "Fe 238.204": 5000.0, "Rh103": 50000.0},
+        )
+    )
+
+    reloaded.apply_to_batch(b, process=True)
+    assert b.get_sample("CCV_1").expected_concentrations == {"Cr52": 10.0, "Fe 238.204": 25.0}
+    assert b.get_sample("U1_MS").spike_concentrations == {"Cr52": 5.0}
+
+    script_src = reloaded.generate_python_script(counts_filename="FQ_COUNTS.xlsx", cal_filename=None)
+    ast.parse(script_src)
+    assert "scoped_samples" in script_src
+    assert "samples=scoped_samples" in script_src

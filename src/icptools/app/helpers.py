@@ -774,16 +774,26 @@ def extract_sample_overrides_from_df(
     edited_df: pd.DataFrame,
     *,
     base_batch: Optional[Batch] = None,
+    existing_overrides: Optional[List[SampleOverride]] = None,
 ) -> Tuple[List[str], List[SampleOverride]]:
     """
     Diffs an edited samples table back into ``(excluded_ids, sample_overrides)``.
     When ``base_batch`` is provided, emits only samples and fields that actually differ
-    from the raw parsed sample metadata.
+    from the raw parsed sample metadata, while preserving any existing QC/Spike target
+    dictionaries from ``existing_overrides``.
     """
     excluded_ids: List[str] = []
     overrides: List[SampleOverride] = []
     if edited_df is None or edited_df.empty:
         return excluded_ids, overrides
+
+    existing_qc_by_sid: Dict[str, Tuple[Dict[str, float], Dict[str, float]]] = {}
+    for prev in existing_overrides or []:
+        if prev.expected_concentrations or prev.spike_concentrations:
+            existing_qc_by_sid[prev.sample_id] = (
+                dict(prev.expected_concentrations),
+                dict(prev.spike_concentrations),
+            )
 
     def _float_diff(new_v: Optional[float], old_v: Optional[float], tol: float = 1e-9) -> bool:
         if new_v is None and old_v is None:
@@ -815,6 +825,7 @@ def extract_sample_overrides_from_df(
         )
         vol_val = float(row["Vol (mL)"]) if pd.notna(row.get("Vol (mL)")) and float(row["Vol (mL)"]) > 0 else None
         df_val = float(row["DF"]) if pd.notna(row.get("DF")) and float(row["DF"]) > 0 else None
+        prev_exp, prev_spk = existing_qc_by_sid.get(sid, ({}, {}))
 
         if base_batch is None:
             overrides.append(
@@ -831,6 +842,8 @@ def extract_sample_overrides_from_df(
                     final_volume=vol_val,
                     dilution_factor=df_val,
                     parent_sample_id=parent_raw or None,
+                    expected_concentrations=prev_exp,
+                    spike_concentrations=prev_spk,
                 )
             )
             continue
@@ -851,21 +864,25 @@ def extract_sample_overrides_from_df(
         ov_df = df_val if (df_val is not None and _float_diff(df_val, base_s.dilution_factor)) else None
         ov_parent = (parent_raw or None) if (parent_raw or None) != base_s.parent_sample_id else None
 
-        if any(
-            v is not None
-            for v in (
-                ov_excl,
-                ov_client,
-                ov_type,
-                ov_level,
-                ov_matrix,
-                ov_prep,
-                ov_mass,
-                ov_hum,
-                ov_vol,
-                ov_df,
-                ov_parent,
+        if (
+            any(
+                v is not None
+                for v in (
+                    ov_excl,
+                    ov_client,
+                    ov_type,
+                    ov_level,
+                    ov_matrix,
+                    ov_prep,
+                    ov_mass,
+                    ov_hum,
+                    ov_vol,
+                    ov_df,
+                    ov_parent,
+                )
             )
+            or prev_exp
+            or prev_spk
         ):
             overrides.append(
                 SampleOverride(
@@ -881,9 +898,201 @@ def extract_sample_overrides_from_df(
                     final_volume=ov_vol,
                     dilution_factor=ov_df,
                     parent_sample_id=ov_parent,
+                    expected_concentrations=prev_exp,
+                    spike_concentrations=prev_spk,
                 )
             )
     return excluded_ids, overrides
+
+
+def apply_bulk_prep_to_df(
+    editor_df: pd.DataFrame,
+    *,
+    sample_type_filter: str = "UNK",
+    name_contains: str = "",
+    matrix: Optional[str] = None,
+    prep_group: Optional[str] = None,
+    mass: Optional[float] = None,
+    percent_humidity: Optional[float] = None,
+    final_volume: Optional[float] = None,
+    dilution_factor: Optional[float] = None,
+) -> Tuple[pd.DataFrame, int]:
+    """Applies bulk preparation parameters to matching rows in the samples editor DataFrame."""
+    out = editor_df.copy()
+    if out.empty:
+        return out, 0
+    needle = name_contains.strip().lower()
+    updated = 0
+    for idx, row in out.iterrows():
+        if bool(row.get("Excluded", False)):
+            continue
+        stype = str(row.get("Type", "")).strip()
+        if sample_type_filter != "ALL" and stype != sample_type_filter:
+            continue
+        if needle:
+            sid_low = str(row.get("Sample ID", "")).lower()
+            cname_low = str(row.get("Client Name", "")).lower()
+            if needle not in sid_low and needle not in cname_low:
+                continue
+        if matrix is not None:
+            out.at[idx, "Matrix"] = matrix
+        if prep_group is not None:
+            out.at[idx, "Prep Group"] = prep_group
+        if mass is not None and mass > 0.0:
+            out.at[idx, "Mass (g)"] = float(mass)
+        if percent_humidity is not None and 0.0 <= percent_humidity < 100.0:
+            out.at[idx, "% Humidity"] = float(percent_humidity)
+        if final_volume is not None and final_volume > 0.0:
+            out.at[idx, "Vol (mL)"] = float(final_volume)
+        if dilution_factor is not None and dilution_factor > 0.0:
+            out.at[idx, "DF"] = float(dilution_factor)
+        updated += 1
+    return out, updated
+
+
+def auto_exclude_washes_in_df(batch: Batch, editor_df: pd.DataFrame) -> Tuple[pd.DataFrame, int]:
+    """Marks all rows matching ``is_wash_sample`` as excluded in ``editor_df``."""
+    out = editor_df.copy()
+    if out.empty:
+        return out, 0
+    count = 0
+    for idx, row in out.iterrows():
+        sid = str(row.get("Sample ID", "")).strip()
+        sample = batch.get_sample(sid)
+        if sample is not None and is_wash_sample(sample) and not bool(row.get("Excluded", False)):
+            out.at[idx, "Excluded"] = True
+            count += 1
+    return out, count
+
+
+def merge_calibration_matrices(
+    existing: Dict[str, Dict[str, float]],
+    incoming: Dict[str, Dict[str, float]],
+    *,
+    mode: Literal["replace", "merge_overwrite", "merge_keep"] = "merge_overwrite",
+) -> Dict[str, Dict[str, float]]:
+    """Combines an existing calibration concentration matrix with an incoming matrix."""
+    if mode == "replace":
+        return {sid: {a: float(v) for a, v in cmap.items()} for sid, cmap in incoming.items() if cmap}
+    merged: Dict[str, Dict[str, float]] = {
+        sid: {a: float(v) for a, v in cmap.items()} for sid, cmap in existing.items() if cmap
+    }
+    for sid, cmap in incoming.items():
+        if not cmap:
+            continue
+        dest = merged.setdefault(sid, {})
+        for a, v in cmap.items():
+            if mode == "merge_keep" and a in dest:
+                continue
+            dest[a] = float(v)
+    return merged
+
+
+def build_qc_targets_df(batch: Batch) -> pd.DataFrame:
+    """Builds an editable QC/SPIKE target concentration table (ug/L) for active QC and SPIKE rows."""
+    quant_analytes = [name for name, a in batch.analytes.items() if not a.is_internal_standard]
+    qc_samples = [s for s in batch.samples if not s.excluded and s.sample_type in (SampleType.QC, SampleType.SPIKE)]
+    cols = ["Sample ID", "Type", "Parent ID"] + quant_analytes
+    rows: List[Dict[str, Any]] = []
+    for s in qc_samples:
+        row: Dict[str, Any] = {
+            "Sample ID": str(s.sample_id),
+            "Type": str(s.sample_type.value),
+            "Parent ID": str(s.parent_sample_id or ""),
+        }
+        src_map = (
+            s.spike_concentrations
+            if s.sample_type == SampleType.SPIKE
+            else (s.expected_concentrations or s.known_concentrations)
+        )
+        for a in quant_analytes:
+            val = src_map.get(a)
+            row[a] = float(val) if val is not None else None
+        rows.append(row)
+    return pd.DataFrame(rows, columns=cols)
+
+
+def extract_qc_targets_from_df(
+    batch: Batch,
+    edited_df: pd.DataFrame,
+) -> Tuple[Dict[str, Dict[str, float]], Dict[str, Dict[str, float]]]:
+    """Extracts ``(expected_by_sid, spike_by_sid)`` from the Tab 4 QC/Spike targets editor."""
+    expected_by_sid: Dict[str, Dict[str, float]] = {}
+    spike_by_sid: Dict[str, Dict[str, float]] = {}
+    if edited_df is None or edited_df.empty or "Sample ID" not in edited_df.columns:
+        return expected_by_sid, spike_by_sid
+    analyte_cols = [str(c) for c in edited_df.columns if str(c) not in ("Sample ID", "Type", "Parent ID")]
+    for _, row in edited_df.iterrows():
+        sid = str(row.get("Sample ID", "")).strip()
+        sample = batch.get_sample(sid)
+        if not sid or sample is None:
+            continue
+        vals: Dict[str, float] = {}
+        for a in analyte_cols:
+            raw_v = row.get(a)
+            if raw_v is None or pd.isna(raw_v) or str(raw_v).strip() == "":
+                continue
+            fval = float(raw_v)
+            if fval > 0.0:
+                vals[a] = fval
+        if sample.sample_type == SampleType.SPIKE:
+            spike_by_sid[sid] = vals
+        else:
+            expected_by_sid[sid] = vals
+    return expected_by_sid, spike_by_sid
+
+
+def populate_qc_targets_from_standard(
+    batch: Batch,
+    target_sample_ids: List[str],
+    source_standard_id: str,
+) -> Dict[str, Dict[str, float]]:
+    """Copies known concentrations from ``source_standard_id`` into ``target_sample_ids``."""
+    std = batch.get_sample(source_standard_id)
+    if std is None or not std.known_concentrations:
+        return {}
+    quant_names = {name for name, a in batch.analytes.items() if not a.is_internal_standard}
+    src_vals = {a: float(v) for a, v in std.known_concentrations.items() if a in quant_names and float(v) > 0.0}
+    return {sid: dict(src_vals) for sid in target_sample_ids if batch.get_sample(sid) is not None}
+
+
+def merge_qc_targets_into_overrides(
+    existing_overrides: List[SampleOverride],
+    expected_by_sid: Dict[str, Dict[str, float]],
+    spike_by_sid: Dict[str, Dict[str, float]],
+) -> List[SampleOverride]:
+    """Merges QC expected and matrix-spike target dicts into ``existing_overrides`` without losing prep edits."""
+    by_sid: Dict[str, SampleOverride] = {ov.sample_id: copy.deepcopy(ov) for ov in existing_overrides}
+    all_touched = set(expected_by_sid.keys()) | set(spike_by_sid.keys())
+    for sid in sorted(all_touched):
+        ov = by_sid.get(sid)
+        if ov is None:
+            ov = SampleOverride(sample_id=sid)
+            by_sid[sid] = ov
+        if sid in expected_by_sid:
+            ov.expected_concentrations = {a: float(v) for a, v in expected_by_sid[sid].items()}
+        if sid in spike_by_sid:
+            ov.spike_concentrations = {a: float(v) for a, v in spike_by_sid[sid].items()}
+    return list(by_sid.values())
+
+
+def resolve_scoped_sample_ids(
+    batch: Batch,
+    prep_groups: Optional[List[str]] = None,
+) -> Optional[List[str]]:
+    """Returns active non-calibration sample IDs matching ``prep_groups``, or ``None`` when unscoped."""
+    if not prep_groups:
+        return None
+    wanted = {pg.strip() for pg in prep_groups if pg.strip()}
+    if not wanted:
+        return None
+    return [
+        s.sample_id
+        for s in batch.samples
+        if not s.excluded
+        and s.sample_type not in (SampleType.BLANK, SampleType.STANDARD)
+        and (s.prep_group or "").strip() in wanted
+    ]
 
 
 def get_calibration_standards(batch: Batch) -> List[Sample]:
@@ -1243,6 +1452,7 @@ def build_client_preview_df(
     instrument_loqs: Optional[Dict[str, float]] = None,
     unit: Optional[str] = None,
     analytes: Optional[List[str]] = None,
+    prep_groups: Optional[List[str]] = None,
     report_mode: Literal["standard", "split_dilution", "multidilution"] = "standard",
     high_analytes: Optional[List[str]] = None,
     low_analytes: Optional[List[str]] = None,
@@ -1252,10 +1462,14 @@ def build_client_preview_df(
 ) -> pd.DataFrame:
     """Builds a formatted client preview DataFrame with dynamic `< LoQ` qualification."""
     loq_dict = instrument_loqs or {}
+    wanted_groups = {pg.strip() for pg in (prep_groups or []) if pg.strip()}
     unknowns = [
         s
         for s in batch.samples
-        if not s.excluded and s.sample_type == SampleType.UNKNOWN and (not exclude_washes or not is_wash_sample(s))
+        if not s.excluded
+        and s.sample_type == SampleType.UNKNOWN
+        and (not exclude_washes or not is_wash_sample(s))
+        and (not wanted_groups or (s.prep_group or "").strip() in wanted_groups)
     ]
     if not unknowns:
         return pd.DataFrame()
@@ -1264,8 +1478,13 @@ def build_client_preview_df(
         inst_loq = float(loq_dict.get(a, 0.1))
         _, dec = _get_loq_format_and_decimals(inst_loq)
         if s.matrix == SampleMatrix.SOLID:
-            s_loq = (inst_loq * (s.final_volume / 1000.0) * s.dilution_factor) / s.dry_mass
-            val = s.final_concentrations.get(a, float("nan"))
+            solid_scale = 0.001 if target_unit == "g/kg" else (0.0001 if target_unit == "% w/w" else 1.0)
+            s_loq = ((inst_loq * (s.final_volume / 1000.0) * s.dilution_factor) / s.dry_mass) * solid_scale
+            val = s.final_concentrations.get(a, float("nan")) * solid_scale
+        elif s.matrix == SampleMatrix.FILM:
+            film_scale = 0.001 if target_unit == "mg" else 1.0
+            s_loq = (inst_loq * (s.final_volume / 1000.0) * s.dilution_factor) * film_scale
+            val = s.final_concentrations.get(a, float("nan")) * film_scale
         else:
             scale = 0.001 if target_unit == "mg/L" else 1.0
             s_loq = inst_loq * s.dilution_factor * scale
@@ -1301,7 +1520,8 @@ def build_client_preview_df(
     )
     if report_mode == "multidilution":
         has_solid = any(s.matrix == SampleMatrix.SOLID for s in unknowns)
-        u_str = unit or ("mg/kg" if has_solid else "ug/L")
+        has_film = any(s.matrix == SampleMatrix.FILM for s in unknowns)
+        u_str = unit or ("mg/kg" if has_solid else ("ug" if has_film else "ug/L"))
         by_name: Dict[str, List[Any]] = {}
         for s in unknowns:
             by_name.setdefault(s.display_name, []).append(s)
@@ -1318,7 +1538,8 @@ def build_client_preview_df(
         return pd.DataFrame(out_rows)
 
     has_solid = any(s.matrix == SampleMatrix.SOLID for s in unknowns)
-    u_str = unit or ("mg/kg" if has_solid else "ug/L")
+    has_film = any(s.matrix == SampleMatrix.FILM for s in unknowns)
+    u_str = unit or ("mg/kg" if has_solid else ("ug" if has_film else "ug/L"))
     out_rows = []
     for s in unknowns:
         row = {"Sample": s.display_name, "Matrix": s.matrix.value, "DF": f"{s.dilution_factor:g}"}
@@ -1439,15 +1660,58 @@ def suggest_loqs_from_blanks(batch: Batch, processor: Processor) -> Dict[str, fl
     return suggested
 
 
+def suggest_loqs_from_lowest_std(batch: Batch) -> Dict[str, float]:
+    """Sets instrumental LoQ for each analyte to its lowest positive active calibration standard (ug/L)."""
+    suggested: Dict[str, float] = {}
+    for a_name, a in batch.analytes.items():
+        if a.is_internal_standard:
+            continue
+        excluded_pts = set(batch.excluded_cal_points.get(a_name, []))
+        pos_vals: List[float] = []
+        for s in batch.samples:
+            if s.excluded or s.sample_type != SampleType.STANDARD:
+                continue
+            if s.sample_id in excluded_pts or (s.sample_name is not None and s.sample_name in excluded_pts):
+                continue
+            val = s.known_concentrations.get(a_name)
+            if val is not None and float(val) > 0.0:
+                pos_vals.append(float(val))
+        if pos_vals:
+            suggested[a_name] = min(pos_vals)
+    return suggested
+
+
 def export_workbook_bytes(batch: Batch, recipe: RunRecipe) -> Tuple[str, bytes]:
     """Dispatches Excel formula report generation according to ``recipe.report_mode``."""
     base = (recipe.batch_name or batch.name or "icptools_report").replace(" ", "_")
     loqs = recipe.instrument_loqs or None
+    scoped_samples = resolve_scoped_sample_ids(batch, recipe.prep_groups)
     if recipe.report_mode == "split_dilution":
+        high_s: Optional[List[str]] = None
+        low_s: Optional[List[str]] = None
+        if scoped_samples is not None:
+            high_s = [
+                sid
+                for sid in scoped_samples
+                if (s := batch.get_sample(sid)) is not None
+                and s.sample_type == SampleType.UNKNOWN
+                and s.dilution_factor > 1.0
+                and (not recipe.exclude_washes or not is_wash_sample(s))
+            ]
+            low_s = [
+                sid
+                for sid in scoped_samples
+                if (s := batch.get_sample(sid)) is not None
+                and s.sample_type == SampleType.UNKNOWN
+                and s.dilution_factor <= 1.0
+                and (not recipe.exclude_washes or not is_wash_sample(s))
+            ]
         payload = export_split_dilution_bytes(
             batch=batch,
             high_analytes=recipe.high_analytes,
             low_analytes=recipe.low_analytes,
+            high_samples=high_s,
+            low_samples=low_s,
             instrument_loqs=loqs,
             high_units=recipe.high_units,
             low_units=recipe.low_units,
@@ -1463,6 +1727,8 @@ def export_workbook_bytes(batch: Batch, recipe: RunRecipe) -> Tuple[str, bytes]:
             batch=batch,
             instrument_loqs=loqs,
             unit=recipe.unit,
+            analytes=recipe.analytes or None,
+            samples=scoped_samples,
             weighting=recipe.default_weighting,
             report_title=recipe.report_title or None,
             include_qc_sheet=recipe.include_qc_sheet,
@@ -1473,6 +1739,7 @@ def export_workbook_bytes(batch: Batch, recipe: RunRecipe) -> Tuple[str, bytes]:
         batch=batch,
         instrument_loqs=loqs,
         analytes=recipe.analytes or None,
+        samples=scoped_samples,
         unit=recipe.unit,
         weighting=recipe.default_weighting,
         report_title=recipe.report_title or None,
@@ -1492,6 +1759,7 @@ def export_html_bytes(
 ) -> Tuple[str, bytes]:
     """Exports the companion interactive HTML report to ``(filename, bytes)``."""
     base = (recipe.batch_name or batch.name or "icptools_report").replace(" ", "_")
+    scoped_samples = resolve_scoped_sample_ids(batch, recipe.prep_groups)
     payload = export_html_report_bytes(
         batch=batch,
         processor=processor,
@@ -1500,6 +1768,7 @@ def export_html_bytes(
         instrument_loqs=recipe.instrument_loqs or None,
         unit=recipe.unit,
         analytes=recipe.analytes or None,
+        samples=scoped_samples,
         is_limits=recipe.qc_limits.is_recovery,
         qc_limits=recipe.qc_limits,
         notes=recipe.notes or None,

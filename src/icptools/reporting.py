@@ -26,7 +26,12 @@ def generate_reports(batch: Batch, include_raw: bool = False) -> Dict[str, pd.Da
     for (matrix, prep_group), samples in groups.items():
         data = []
         # Determine the appropriate unit string based on matrix
-        final_unit = "ug/L" if matrix == SampleMatrix.LIQUID else "mg/kg"
+        if matrix == SampleMatrix.LIQUID:
+            final_unit = "ug/L"
+        elif matrix == SampleMatrix.FILM:
+            final_unit = "ug"
+        else:
+            final_unit = "mg/kg"
 
         for sample in samples:
             row: Dict[str, Any] = {
@@ -39,6 +44,8 @@ def generate_reports(batch: Batch, include_raw: bool = False) -> Dict[str, pd.Da
                 row["Mass (g)"] = sample.mass
                 row["% Humidity"] = sample.percent_humidity
                 row["Dry Mass (g)"] = sample.dry_mass
+                row["Final Volume (mL)"] = sample.final_volume
+            elif matrix == SampleMatrix.FILM:
                 row["Final Volume (mL)"] = sample.final_volume
 
             row["Dilution Factor"] = sample.dilution_factor
@@ -374,8 +381,9 @@ def export_excel_formula_report(
             s for s in batch.samples if s.sample_id not in cal_sample_ids and not getattr(s, "excluded", False)
         ]
 
-    # Check if solid matrix is present among target samples
+    # Check if solid or film matrix is present among target samples
     has_solid = any(s.matrix == SampleMatrix.SOLID for s in target_samples)
+    has_film = any(s.matrix == SampleMatrix.FILM for s in target_samples)
 
     # Initialize Workbook
     if workbook is None:
@@ -684,12 +692,14 @@ def export_excel_formula_report(
     s_headers = ["Sample ID", "Type", "Matrix", "Dilution"]
     if has_solid:
         s_headers.extend(["Mass (g)", "% Humidity", "Vol (mL)"])
+    elif has_film:
+        s_headers.append("Vol (mL)")
 
     meta_len = len(s_headers)
     dil_col_letter = get_column_letter(4)
     mass_col_letter = get_column_letter(5) if has_solid else None
     hum_col_letter = get_column_letter(6) if has_solid else None
-    vol_col_letter = get_column_letter(7) if has_solid else None
+    vol_col_letter = get_column_letter(7) if has_solid else (get_column_letter(5) if has_film else None)
 
     # Determine which analytes have method blanks in this sample set
     # Pre-calculate column offsets for each analyte
@@ -699,8 +709,12 @@ def export_excel_formula_report(
 
     if unit is not None:
         unit_str = unit
+    elif has_solid:
+        unit_str = "mg/kg"
+    elif has_film:
+        unit_str = "ug"
     else:
-        unit_str = "mg/kg" if has_solid else "ug/L"
+        unit_str = "ug/L"
     has_method_blank = any(s.sample_type == SampleType.METHOD_BLANK for s in target_samples)
 
     for a in target_analytes:
@@ -773,6 +787,10 @@ def export_excel_formula_report(
             c_vol = ws.cell(row=r, column=7, value=s.final_volume)
             c_vol.number_format = "#,##0.0"
             c_vol.alignment = align_right
+        elif has_film:
+            c_vol = ws.cell(row=r, column=5, value=s.final_volume)
+            c_vol.number_format = "#,##0.0"
+            c_vol.alignment = align_right
 
         for a in target_analytes:
             cols = analyte_col_info[a]
@@ -819,15 +837,24 @@ def export_excel_formula_report(
                 c_bcorr.alignment = align_right
                 active_conc_let = bcorr_col_let
 
-            # 4. Sample LoQ formula (dry weight basis)
+            # 4. Sample LoQ formula (dry weight / total mass / liquid basis)
             inst_loq_ref = loq_cells[a]
             if s.matrix == SampleMatrix.SOLID and has_solid:
                 # Solid Method LoQ: =(Instr_LoQ * (Vol_mL / 1000) * Dilution) / (Mass_g * (1 - Hum/100))
-                ws.cell(
-                    row=r,
-                    column=cols["sample_loq"],
-                    value=f"=({inst_loq_ref}*({vol_col_letter}{r}/1000)*{dil_col_letter}{r})/({mass_col_letter}{r}*(1-{hum_col_letter}{r}/100))",
-                )
+                base_loq = f"({inst_loq_ref}*({vol_col_letter}{r}/1000)*{dil_col_letter}{r})/({mass_col_letter}{r}*(1-{hum_col_letter}{r}/100))"
+                if unit_str == "g/kg":
+                    ws.cell(row=r, column=cols["sample_loq"], value=f"=({base_loq})/1000")
+                elif unit_str == "% w/w":
+                    ws.cell(row=r, column=cols["sample_loq"], value=f"=({base_loq})/10000")
+                else:
+                    ws.cell(row=r, column=cols["sample_loq"], value=f"={base_loq}")
+            elif s.matrix == SampleMatrix.FILM and vol_col_letter is not None:
+                # Film/Filter Total Mass Method LoQ (ug or mg)
+                base_loq = f"({inst_loq_ref}*({vol_col_letter}{r}/1000)*{dil_col_letter}{r})"
+                if unit_str == "mg":
+                    ws.cell(row=r, column=cols["sample_loq"], value=f"=({base_loq})/1000")
+                else:
+                    ws.cell(row=r, column=cols["sample_loq"], value=f"={base_loq}")
             else:
                 # Liquid Method LoQ
                 if unit_str == "mg/L":
@@ -838,14 +865,23 @@ def export_excel_formula_report(
             c_sloq.number_format = "#,##0.00"
             c_sloq.alignment = align_right
 
-            # 5. Final Conc formula (dry weight basis)
+            # 5. Final Conc formula (dry weight / total mass / liquid basis)
             if s.matrix == SampleMatrix.SOLID and has_solid:
                 # Solid Final Conc: =((Conc) * (Vol_mL / 1000) * Dilution) / (Mass_g * (1 - Hum/100))
-                ws.cell(
-                    row=r,
-                    column=cols["final_conc"],
-                    value=f"=(({active_conc_let}{r})*({vol_col_letter}{r}/1000)*{dil_col_letter}{r})/({mass_col_letter}{r}*(1-{hum_col_letter}{r}/100))",
-                )
+                base_final = f"(({active_conc_let}{r})*({vol_col_letter}{r}/1000)*{dil_col_letter}{r})/({mass_col_letter}{r}*(1-{hum_col_letter}{r}/100))"
+                if unit_str == "g/kg":
+                    ws.cell(row=r, column=cols["final_conc"], value=f"=({base_final})/1000")
+                elif unit_str == "% w/w":
+                    ws.cell(row=r, column=cols["final_conc"], value=f"=({base_final})/10000")
+                else:
+                    ws.cell(row=r, column=cols["final_conc"], value=f"={base_final}")
+            elif s.matrix == SampleMatrix.FILM and vol_col_letter is not None:
+                # Film/Filter Total Mass (ug or mg)
+                base_final = f"(({active_conc_let}{r})*({vol_col_letter}{r}/1000)*{dil_col_letter}{r})"
+                if unit_str == "mg":
+                    ws.cell(row=r, column=cols["final_conc"], value=f"=({base_final})/1000")
+                else:
+                    ws.cell(row=r, column=cols["final_conc"], value=f"={base_final}")
             else:
                 # Liquid Final Conc
                 if unit_str == "mg/L":

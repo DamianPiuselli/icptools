@@ -97,7 +97,7 @@ Roadmap for evolving **icptools** from a script-first ICP-MS/ICP-OES processing 
   - *Scope:* Spec in `docs/specs/PR_6_1_p0_correctness_and_wasm_caching.md`; propagate `QCLimits` to Excel and HTML exports; fix `export_multidilution_report` unit-header mismatch and `DUPLICATE` linking; support explicit `"(None)"` ISTD unassignment; replace hardcoded wash/decimal/dilution strings; add `streamlit_theme=True` for Dark Mode Plotly legibility; add two-tier `@st.cache_data` caching, minimal `SampleOverride` diffing, synced nonces, and unsaved-edit banners in `streamlit_app.py`; consolidate LibreOffice headless helper with isolated `-env:UserInstallation`.
   - *Acceptance:* `make check` (including isolated LibreOffice parity) and `make build-wasm` exit `0`.
 
-- [ ] **PR 6.2 — P1: Real-World Lab Workflows (`local_data` Parity)**
+- [x] **PR 6.2 — P1: Real-World Lab Workflows (`local_data` Parity)**
   - *Depends on:* PR 6.1
   - *Scope:* `QC`/`SPIKE` target editor in Tab 4; job/`prep_group` and analyte-subset filter in Tab 5; `SampleMatrix.FILM` (total mass `µg`), `% solids`, and `client_name` in `prep.py`; merge-mode `StandardMix` for piecewise calibration (e.g., Hg); *"Set LoQ = lowest std"* and bulk prep toolbar in Tab 1.
 

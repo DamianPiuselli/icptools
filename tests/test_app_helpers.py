@@ -295,3 +295,106 @@ def test_minimal_override_diffing_istd_none_and_wash_detection() -> None:
     for label in ("Lavado HNO3", "WASH_01", "Acid Rinse", "Enjuague 2%", "Acid Blank"):
         assert is_wash_sample(Sample("s1", SampleType.UNKNOWN, sample_name=label))
     assert not is_wash_sample(Sample("s2", SampleType.UNKNOWN, sample_name="RIVER_01"))
+
+
+def test_p1_merge_matrix_lowest_loq_bulk_prep_qc_targets_and_scoping() -> None:
+    from icptools.app.helpers import (
+        apply_bulk_prep_to_df,
+        auto_exclude_washes_in_df,
+        build_qc_targets_df,
+        extract_qc_targets_from_df,
+        merge_calibration_matrices,
+        merge_qc_targets_into_overrides,
+        populate_qc_targets_from_standard,
+        suggest_loqs_from_lowest_std,
+    )
+    from icptools.profiles.recipe import RunRecipe, SampleOverride
+
+    # 1. Merge-mode calibration matrix preserves piecewise Hg vials when adding Certipur VI
+    existing = {"Hg_0": {"Hg201": 0.0}, "Hg_1": {"Hg201": 1.0}, "S1": {"Cr52": 1.0}}
+    incoming = {"S1": {"Cr52": 5.0, "Pb208": 5.0}, "S2": {"Cr52": 50.0, "Pb208": 50.0}}
+    merged_ow = merge_calibration_matrices(existing, incoming, mode="merge_overwrite")
+    assert merged_ow["Hg_1"] == {"Hg201": 1.0}
+    assert merged_ow["S1"]["Cr52"] == pytest.approx(5.0)
+    assert merged_ow["S2"]["Pb208"] == pytest.approx(50.0)
+    merged_keep = merge_calibration_matrices(existing, incoming, mode="merge_keep")
+    assert merged_keep["S1"]["Cr52"] == pytest.approx(1.0)
+    assert merged_keep["S1"]["Pb208"] == pytest.approx(5.0)
+    replaced = merge_calibration_matrices(existing, incoming, mode="replace")
+    assert "Hg_1" not in replaced
+
+    # 2. Lowest-standard LoQ + bulk prep + auto-exclude washes
+    w_bundle = build_demo_dataset("water_split_dilution")
+    w_batch = load_batch_from_bytes(w_bundle.counts_bytes, w_bundle.counts_name, cal_bytes=w_bundle.cal_bytes)
+    low_loqs = suggest_loqs_from_lowest_std(w_batch)
+    assert low_loqs["Na23"] == pytest.approx(50.0)
+    assert low_loqs["Cr52"] == pytest.approx(1.0)
+
+    ed_df = build_samples_editor_df(w_batch)
+    washed_df, n_wash = auto_exclude_washes_in_df(w_batch, ed_df)
+    assert n_wash == 1
+    bulk_df, n_upd = apply_bulk_prep_to_df(
+        washed_df, sample_type_filter="UNK", name_contains="RIVER", prep_group="RIVER_JOB", dilution_factor=5.0
+    )
+    assert n_upd == 4  # RIVER_01 ALPHA & BETA (1x + 100x)
+    assert set(bulk_df.loc[bulk_df["Sample ID"].str.contains("RIVER"), "Prep Group"]) == {"RIVER_JOB"}
+
+    # 3. QC targets editor, standard-copy shortcut, and preservation across Tab 1 edits
+    s_bundle = build_demo_dataset("soil_digestion")
+    s_base = load_batch_from_bytes(
+        s_bundle.counts_bytes,
+        s_bundle.counts_name,
+        cal_bytes=s_bundle.cal_bytes,
+        prep_bytes=s_bundle.prep_bytes,
+        prep_name=s_bundle.prep_name,
+    )
+    s_batch = load_batch_from_bytes(
+        s_bundle.counts_bytes,
+        s_bundle.counts_name,
+        cal_bytes=s_bundle.cal_bytes,
+        prep_bytes=s_bundle.prep_bytes,
+        prep_name=s_bundle.prep_name,
+    )
+    s_proc = s_bundle.recipe.apply_to_batch(s_batch, process=True)
+    qc_df = build_qc_targets_df(s_batch)
+    assert list(qc_df["Sample ID"]) == ["CRM_SOIL"]
+    pop = populate_qc_targets_from_standard(s_batch, ["CRM_SOIL"], "S3")
+    assert pop["CRM_SOIL"]["Cr52"] == pytest.approx(25.0)
+    merged_ovs = merge_qc_targets_into_overrides(s_bundle.recipe.sample_overrides, pop, {})
+    exp_map, spk_map = extract_qc_targets_from_df(
+        s_batch,
+        pd.DataFrame([{"Sample ID": "CRM_SOIL", "Type": "QC", "Parent ID": "", "Cr52": 25.0, "Cu63": 25.0}]),
+    )
+    assert exp_map["CRM_SOIL"]["Cr52"] == pytest.approx(25.0)
+    assert spk_map == {}
+
+    # Tab 1 sample edit preserves Tab 4 QC targets!
+    s_ed = build_samples_editor_df(s_batch)
+    _, preserved_ovs = extract_sample_overrides_from_df(s_batch, s_ed, base_batch=s_base, existing_overrides=merged_ovs)
+    crm_ov = next(o for o in preserved_ovs if o.sample_id == "CRM_SOIL")
+    assert crm_ov.expected_concentrations["Cr52"] == pytest.approx(25.0)
+
+    # 4. Prep group & analyte scoping in preview, Excel, and HTML
+    s_batch.get_sample("26-003").prep_group = "OTHER_JOB"
+    s_batch.get_sample("26-004").prep_group = "OTHER_JOB"
+    prev = build_client_preview_df(
+        s_batch, s_proc, analytes=["Cr52"], prep_groups=["OTHER_JOB"], instrument_loqs={"Cr52": 0.5}
+    )
+    assert list(prev["Sample"]) == ["SOIL_SOUTH_03", "SOIL_SOUTH_04"]
+    assert "Cr (mg/kg)" in prev.columns and "Pb (mg/kg)" not in prev.columns
+
+    scoped_recipe = RunRecipe(
+        batch_name="ScopedSoil",
+        analytes=["Cr52"],
+        prep_groups=["OTHER_JOB"],
+        sample_overrides=[SampleOverride(sample_id="26-003", client_name="SOIL_SOUTH_03")],
+    )
+    _, xlsx_b = export_workbook_bytes(s_batch, scoped_recipe)
+    wb_s = openpyxl.load_workbook(io.BytesIO(xlsx_b), data_only=False)
+    ws_s = wb_s["Analytical_Report"]
+    all_cells = [str(ws_s.cell(r, 1).value or "") for r in range(1, ws_s.max_row + 1)]
+    assert "SOIL_SOUTH_03" in all_cells and "SOIL_NORTH_01" not in all_cells
+    _, html_b = export_html_bytes(s_batch, s_proc, scoped_recipe, offline=False)
+    html_txt = html_b.decode("utf-8")
+    results_sec = html_txt.split('id="results"', 1)[1].split("</section>", 1)[0]
+    assert "SOIL_SOUTH_03" in results_sec and "SOIL_NORTH_01" not in results_sec

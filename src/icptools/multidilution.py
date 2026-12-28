@@ -88,6 +88,8 @@ def export_multidilution_report(
     instrument_loqs: Optional[Dict[str, float]] = None,
     units: Optional[Dict[str, str]] = None,
     unit: Optional[str] = None,
+    analytes: Optional[List[str]] = None,
+    samples: Optional[List[str]] = None,
     weighting: Optional[str] = None,
     report_title: Optional[str] = None,
     include_qc_sheet: bool = False,
@@ -107,16 +109,23 @@ def export_multidilution_report(
     loq_dict = instrument_loqs or {}
     unit_map = units or {}
 
+    allowed_sample_ids = set(samples) if samples is not None else None
+
     # Identify all distinct dilution factors among non-excluded unknown samples
     unknown_samples = [
-        s for s in batch.samples if not getattr(s, "excluded", False) and s.sample_type == SampleType.UNKNOWN
+        s
+        for s in batch.samples
+        if not getattr(s, "excluded", False)
+        and s.sample_type == SampleType.UNKNOWN
+        and (allowed_sample_ids is None or s.sample_id in allowed_sample_ids)
     ]
     distinct_dfs = sorted(list({s.dilution_factor for s in unknown_samples}))
     if not distinct_dfs:
         distinct_dfs = [1.0]
 
     has_solid = any(s.matrix == SampleMatrix.SOLID for s in unknown_samples)
-    default_batch_unit = unit or ("mg/kg" if has_solid else "ug/L")
+    has_film = any(s.matrix == SampleMatrix.FILM for s in unknown_samples)
+    default_batch_unit = unit or ("mg/kg" if has_solid else ("ug" if has_film else "ug/L"))
 
     # Resolve uniform unit per DF sheet (explicit per-DF override -> explicit unit -> batch matrix default)
     sheet_units: Dict[float, str] = {}
@@ -125,9 +134,15 @@ def export_multidilution_report(
         df_key_int = str(int(df_factor)) if float(df_factor).is_integer() else df_key_raw
         sheet_units[df_factor] = unit_map.get(df_key_raw) or unit_map.get(df_key_int) or default_batch_unit
 
+    quant_analytes = (
+        [a for a in analytes if a in batch.analytes and not batch.analytes[a].is_internal_standard]
+        if analytes
+        else [name for name, a in batch.analytes.items() if not a.is_internal_standard]
+    )
+
     # Determine calibration maximum standard concentration per analyte
     max_standards = {}
-    for a in batch.analytes.keys():
+    for a in quant_analytes:
         knowns = [s.known_concentrations[a] for s in batch.samples if a in s.known_concentrations]
         max_standards[a] = max(knowns) if knowns else 100.0
 
@@ -135,6 +150,7 @@ def export_multidilution_report(
     wb.remove(wb.active)
 
     dil_sheets_meta: Dict[float, dict] = {}
+    active_prep_groups = {s.prep_group for s in unknown_samples if s.prep_group is not None}
 
     for df_factor in distinct_dfs:
         tab_name = f"DF_{int(df_factor)}x" if df_factor.is_integer() else f"DF_{df_factor}x"
@@ -143,13 +159,26 @@ def export_multidilution_report(
             for s in batch.samples
             if not getattr(s, "excluded", False)
             and (
-                s.dilution_factor == df_factor
-                or s.sample_type in (SampleType.BLANK, SampleType.STANDARD, SampleType.METHOD_BLANK)
+                (
+                    s.sample_type == SampleType.UNKNOWN
+                    and s.dilution_factor == df_factor
+                    and (allowed_sample_ids is None or s.sample_id in allowed_sample_ids)
+                )
+                or s.sample_type in (SampleType.BLANK, SampleType.STANDARD)
+                or (
+                    s.sample_type == SampleType.METHOD_BLANK
+                    and (
+                        allowed_sample_ids is None
+                        or s.sample_id in allowed_sample_ids
+                        or s.prep_group in active_prep_groups
+                    )
+                )
             )
         ]
 
         wb, meta = export_excel_formula_report(
             batch=batch,
+            analytes=quant_analytes,
             samples=samples_at_df,
             sheet_title=tab_name,
             report_title=f"{report_title or batch.name} - Dilución {df_factor}x",
@@ -196,8 +225,6 @@ def export_multidilution_report(
             samples_by_name[name] = []
             client_names.append(name)
         samples_by_name[name].append(s)
-
-    quant_analytes = [name for name, a in batch.analytes.items() if not a.is_internal_standard]
 
     # Pre-select optimal dilution per (client sample name, analyte) so headers & units stay 100% consistent
     selected_samples: Dict[Tuple[str, str], Sample] = {}
@@ -303,6 +330,8 @@ def export_multidilution_bytes(
     instrument_loqs: Optional[Dict[str, float]] = None,
     units: Optional[Dict[str, str]] = None,
     unit: Optional[str] = None,
+    analytes: Optional[List[str]] = None,
+    samples: Optional[List[str]] = None,
     weighting: Optional[str] = None,
     report_title: Optional[str] = None,
     include_qc_sheet: bool = False,
@@ -317,6 +346,8 @@ def export_multidilution_bytes(
         instrument_loqs=instrument_loqs,
         units=units,
         unit=unit,
+        analytes=analytes,
+        samples=samples,
         weighting=weighting,
         report_title=report_title,
         include_qc_sheet=include_qc_sheet,

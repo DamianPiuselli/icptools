@@ -122,3 +122,42 @@ def test_tab3_istd_none_option_and_tab5_loq_nonce_sync() -> None:
     at.run()
     assert not at.exception
     assert int(at.session_state["loq_editor_nonce"]) >= 1
+
+
+@pytest.mark.slow
+def test_p1_workbench_controls_bulk_prep_qc_targets_and_lowest_loq() -> None:
+    at = AppTest.from_file(APP_PATH, default_timeout=30)
+    at.run()
+    at.button(key="hero_demo_soil").click().run()
+    assert not at.exception
+
+    # Tab 1: Bulk prep & auto-exclude washes buttons render
+    at.session_state["active_tab"] = TAB_LABELS[1]
+    at.run()
+    assert not at.exception
+    t1_keys = {b.key for b in at.button if b.key}
+    assert {"btn_apply_bulk_prep", "btn_auto_exclude_washes"} <= t1_keys
+
+    # Tab 2: Merge write mode & Set LoQ = lowest std button
+    at.session_state["active_tab"] = TAB_LABELS[2]
+    at.run()
+    assert not at.exception
+    assert "btn_tab2_loq_lowest_std" in {b.key for b in at.button if b.key}
+    at.button(key="btn_tab2_loq_lowest_std").click().run()
+    assert not at.exception
+    assert at.session_state["instrument_loqs"]["Cr52"] == pytest.approx(0.5)
+
+    # Tab 4: QC targets editor & Fill QC rows from standard button
+    at.session_state["active_tab"] = TAB_LABELS[4]
+    at.run()
+    assert not at.exception
+    t4_keys = {b.key for b in at.button if b.key}
+    assert {"btn_fill_qc_from_std", "btn_apply_qc_targets"} <= t4_keys
+    at.button(key="btn_fill_qc_from_std").click().run()
+    assert not at.exception
+
+    # Tab 5: Output scope + Set LoQ = lowest std button
+    at.session_state["active_tab"] = TAB_LABELS[5]
+    at.run()
+    assert not at.exception
+    assert "btn_tab5_loq_lowest_std" in {b.key for b in at.button if b.key}

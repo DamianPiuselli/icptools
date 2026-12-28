@@ -21,9 +21,15 @@ _VALID_PARSER_MODES = ("agilent", "generic")
 _VALID_REPORT_MODES = ("standard", "split_dilution", "multidilution")
 
 
+def _toml_inline_float_table(mapping: Dict[str, float]) -> str:
+    """Formats a flat ``Dict[str, float]`` as a valid TOML 1.0 inline table."""
+    pairs = [f"{_toml_key(k)} = {_toml_val(float(mapping[k]))}" for k in sorted(mapping)]
+    return "{ " + ", ".join(pairs) + " }"
+
+
 @dataclass
 class SampleOverride:
-    """Per-sample editable metadata, reclassification, client name, or exclusion."""
+    """Per-sample editable metadata, reclassification, client name, QC targets, or exclusion."""
 
     sample_id: str
     excluded: Optional[bool] = None
@@ -38,6 +44,8 @@ class SampleOverride:
     final_volume: Optional[float] = None
     dilution_factor: Optional[float] = None
     parent_sample_id: Optional[str] = None
+    expected_concentrations: Dict[str, float] = field(default_factory=dict)
+    spike_concentrations: Dict[str, float] = field(default_factory=dict)
 
 
 @dataclass
@@ -77,6 +85,7 @@ class RunRecipe:
     report_mode: Literal["standard", "split_dilution", "multidilution"] = "standard"
     unit: Optional[str] = None
     analytes: List[str] = field(default_factory=list)
+    prep_groups: List[str] = field(default_factory=list)
     high_analytes: List[str] = field(default_factory=list)
     low_analytes: List[str] = field(default_factory=list)
     high_units: str = "mg/L"
@@ -203,6 +212,8 @@ class RunRecipe:
             lines.append(f"unit = {_toml_val(self.unit)}")
         if self.analytes:
             lines.append(f"analytes = {_toml_val(list(self.analytes))}")
+        if self.prep_groups:
+            lines.append(f"prep_groups = {_toml_val(list(self.prep_groups))}")
         if self.high_analytes:
             lines.append(f"high_analytes = {_toml_val(list(self.high_analytes))}")
         if self.low_analytes:
@@ -242,6 +253,10 @@ class RunRecipe:
                 lines.append(f"dilution_factor = {_toml_val(float(ov.dilution_factor))}")
             if ov.parent_sample_id is not None:
                 lines.append(f"parent_sample_id = {_toml_val(ov.parent_sample_id)}")
+            if ov.expected_concentrations:
+                lines.append(f"expected_concentrations = {_toml_inline_float_table(ov.expected_concentrations)}")
+            if ov.spike_concentrations:
+                lines.append(f"spike_concentrations = {_toml_inline_float_table(ov.spike_concentrations)}")
 
         return "\n".join(lines) + "\n"
 
@@ -296,6 +311,16 @@ class RunRecipe:
                         parent_sample_id=(
                             str(entry["parent_sample_id"]) if entry.get("parent_sample_id") is not None else None
                         ),
+                        expected_concentrations=(
+                            {str(k): float(v) for k, v in entry["expected_concentrations"].items()}
+                            if isinstance(entry.get("expected_concentrations"), dict)
+                            else {}
+                        ),
+                        spike_concentrations=(
+                            {str(k): float(v) for k, v in entry["spike_concentrations"].items()}
+                            if isinstance(entry.get("spike_concentrations"), dict)
+                            else {}
+                        ),
                     )
                 )
 
@@ -336,6 +361,7 @@ class RunRecipe:
             report_mode=str(rep.get("mode", "standard")),  # type: ignore[arg-type]
             unit=str(rep["unit"]) if rep.get("unit") is not None else None,
             analytes=[str(a) for a in rep.get("analytes", [])],
+            prep_groups=[str(pg) for pg in rep.get("prep_groups", [])],
             high_analytes=[str(a) for a in rep.get("high_analytes", [])],
             low_analytes=[str(a) for a in rep.get("low_analytes", [])],
             high_units=str(rep.get("high_units", "mg/L")),
@@ -390,6 +416,10 @@ class RunRecipe:
                 sample.dilution_factor = ov.dilution_factor
             if ov.parent_sample_id is not None:
                 sample.parent_sample_id = ov.parent_sample_id
+            if ov.expected_concentrations:
+                sample.expected_concentrations = {k: float(v) for k, v in ov.expected_concentrations.items()}
+            if ov.spike_concentrations:
+                sample.spike_concentrations = {k: float(v) for k, v in ov.spike_concentrations.items()}
             if ov.excluded is True:
                 sample.excluded = True
                 sample.exclusion_reason = ov.exclusion_reason
@@ -470,13 +500,15 @@ class RunRecipe:
         excluded_samples = [s.sample_id for s in batch.samples if s.excluded]
         overrides: List[SampleOverride] = []
         for s in batch.samples:
-            if s.excluded or s.client_name is not None:
+            if s.excluded or s.client_name is not None or s.expected_concentrations or s.spike_concentrations:
                 overrides.append(
                     SampleOverride(
                         sample_id=s.sample_id,
                         excluded=s.excluded if s.excluded else None,
                         exclusion_reason=s.exclusion_reason,
                         client_name=s.client_name,
+                        expected_concentrations={k: float(v) for k, v in s.expected_concentrations.items()},
+                        spike_concentrations={k: float(v) for k, v in s.spike_concentrations.items()},
                     )
                 )
         quant_names = {a_name for a_name, a in batch.analytes.items() if not a.is_internal_standard}
@@ -556,13 +588,31 @@ class RunRecipe:
         if prep_filename:
             load_lines.append(f"apply_sample_prep(batch, DATA_DIR / {json.dumps(prep_filename)})")
 
+        scope_lines: List[str] = []
+        if self.prep_groups:
+            scope_lines.append(
+                "scoped_samples = [s.sample_id for s in batch.samples "
+                "if not s.excluded and (s.prep_group or '') in set(recipe.prep_groups)]"
+            )
+
         if self.report_mode == "split_dilution":
+            if self.prep_groups:
+                scope_lines.append(
+                    "high_samples = [sid for sid in scoped_samples "
+                    "if (s := batch.get_sample(sid)) is not None and s.dilution_factor > 1.0]"
+                )
+                scope_lines.append(
+                    "low_samples = [sid for sid in scoped_samples "
+                    "if (s := batch.get_sample(sid)) is not None and s.dilution_factor <= 1.0]"
+                )
+            extra_split = "    high_samples=high_samples,\n    low_samples=low_samples,\n" if self.prep_groups else ""
             export_call = (
                 "export_split_dilution_report(\n"
                 "    batch=batch,\n"
                 "    output_path=OUTPUT_PATH,\n"
                 "    high_analytes=recipe.high_analytes,\n"
                 "    low_analytes=recipe.low_analytes,\n"
+                f"{extra_split}"
                 "    instrument_loqs=recipe.instrument_loqs or None,\n"
                 "    high_units=recipe.high_units,\n"
                 "    low_units=recipe.low_units,\n"
@@ -574,10 +624,13 @@ class RunRecipe:
                 ")"
             )
         elif self.report_mode == "multidilution":
+            extra_md = "    samples=scoped_samples,\n" if self.prep_groups else ""
             export_call = (
                 "export_multidilution_report(\n"
                 "    batch=batch,\n"
                 "    output_path=OUTPUT_PATH,\n"
+                "    analytes=recipe.analytes or None,\n"
+                f"{extra_md}"
                 "    instrument_loqs=recipe.instrument_loqs or None,\n"
                 "    unit=recipe.unit,\n"
                 "    weighting=recipe.default_weighting,\n"
@@ -587,11 +640,13 @@ class RunRecipe:
                 ")"
             )
         else:
+            extra_std = "    samples=scoped_samples,\n" if self.prep_groups else ""
             export_call = (
                 "export_excel_formula_report(\n"
                 "    batch=batch,\n"
                 "    output_path=OUTPUT_PATH,\n"
                 "    analytes=recipe.analytes or None,\n"
+                f"{extra_std}"
                 "    instrument_loqs=recipe.instrument_loqs or None,\n"
                 "    unit=recipe.unit,\n"
                 "    weighting=recipe.default_weighting,\n"
@@ -602,6 +657,7 @@ class RunRecipe:
             )
 
         body_load = "\n    ".join(load_lines)
+        body_scope = ("\n    " + "\n    ".join(scope_lines)) if scope_lines else ""
         indented_export = export_call.replace("\n", "\n    ")
         escaped_toml = recipe_toml.replace("\\", "\\\\").replace('"""', '\\"\\"\\"')
 
@@ -629,7 +685,7 @@ class RunRecipe:
             "    recipe = RunRecipe.from_toml_text(RECIPE_TOML)\n"
             f"    {body_load}\n"
             "    proc = recipe.apply_to_batch(batch, process=True)\n"
-            "    print(get_calibration_summary(proc).to_string(index=False))\n"
+            f"    print(get_calibration_summary(proc).to_string(index=False)){body_scope}\n"
             f"    {indented_export}\n"
             '    print(f"Saved Excel report to: {OUTPUT_PATH}")\n\n\n'
             'if __name__ == "__main__":\n'

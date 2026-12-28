@@ -15,6 +15,16 @@ from .generic import _is_excel_payload, _read_bytes_and_name
 
 COLUMN_SYNONYMS = {
     "sample_id": ["sample id", "sample_id", "sample", "muestra", "id", "identificador", "codigo", "código"],
+    "client_name": [
+        "client name",
+        "client_name",
+        "nombre cliente",
+        "codigo cliente",
+        "código cliente",
+        "client id",
+        "client_id",
+        "muestra cliente",
+    ],
     "matrix": ["matrix", "matriz", "sample matrix", "tipo matriz", "tipo de matriz"],
     "mass": ["mass (g)", "mass", "masa (g)", "masa", "peso (g)", "peso", "weight (g)", "weight"],
     "percent_humidity": [
@@ -26,6 +36,18 @@ COLUMN_SYNONYMS = {
         "humedad",
         "moisture",
         "% moisture",
+    ],
+    "percent_solids": [
+        "% solids",
+        "solids (%)",
+        "solids",
+        "% solidos",
+        "% sólidos",
+        "solidos (%)",
+        "sólidos (%)",
+        "% dry mass",
+        "dry solids",
+        "% materia seca",
     ],
     "final_volume": [
         "final volume (ml)",
@@ -55,6 +77,7 @@ COLUMN_SYNONYMS = {
         "digestion batch",
     ],
     "sample_type": ["sample type", "type", "tipo", "tipo muestra"],
+    "parent_sample_id": ["parent id", "parent_id", "parent sample", "parent_sample_id", "muestra padre", "parent"],
     "requested_analytes": ["requested analytes", "analitos", "analytes", "elements", "elementos"],
 }
 
@@ -155,6 +178,11 @@ def apply_sample_prep(
 
         applied_count += 1
 
+        if "client_name" in row and pd.notna(row["client_name"]):
+            cname = str(row["client_name"]).strip()
+            if cname:
+                sample.client_name = cname
+
         if "mass" in row and pd.notna(row["mass"]):
             try:
                 m_val = float(row["mass"])
@@ -163,11 +191,21 @@ def apply_sample_prep(
             except (ValueError, TypeError):
                 pass
 
+        hum_applied = False
         if "percent_humidity" in row and pd.notna(row["percent_humidity"]):
             try:
                 h_val = float(row["percent_humidity"])
                 if 0.0 <= h_val < 100.0:
                     sample.percent_humidity = h_val
+                    hum_applied = True
+            except (ValueError, TypeError):
+                pass
+
+        if not hum_applied and "percent_solids" in row and pd.notna(row["percent_solids"]):
+            try:
+                s_val = float(row["percent_solids"])
+                if 0.0 < s_val <= 100.0:
+                    sample.percent_humidity = round(100.0 - s_val, 6)
             except (ValueError, TypeError):
                 pass
 
@@ -192,7 +230,12 @@ def apply_sample_prep(
 
         if "matrix" in row and pd.notna(row["matrix"]):
             mat_str = str(row["matrix"]).strip().lower()
-            if "sol" in mat_str:
+            if any(
+                term in mat_str
+                for term in ("film", "pelicula", "película", "filter", "filtro", "swab", "wipe", "total")
+            ):
+                sample.matrix = SampleMatrix.FILM
+            elif "sol" in mat_str:
                 sample.matrix = SampleMatrix.SOLID
             elif "liq" in mat_str:
                 sample.matrix = SampleMatrix.LIQUID
@@ -203,6 +246,15 @@ def apply_sample_prep(
                 sample.sample_type = SampleType.METHOD_BLANK
             elif any(term in st_str for term in ("qc", "crm", "ccv")):
                 sample.sample_type = SampleType.QC
+            elif any(term in st_str for term in ("dup", "duplic")):
+                sample.sample_type = SampleType.DUPLICATE
+            elif any(term in st_str for term in ("spike", "ms", "matrix spike")):
+                sample.sample_type = SampleType.SPIKE
+
+        if "parent_sample_id" in row and pd.notna(row["parent_sample_id"]):
+            pid = str(row["parent_sample_id"]).strip()
+            if pid:
+                sample.parent_sample_id = pid
 
         if "requested_analytes" in row and pd.notna(row["requested_analytes"]):
             val = row["requested_analytes"]

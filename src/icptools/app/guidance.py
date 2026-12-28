@@ -50,6 +50,17 @@ FIELD_HELP: Dict[str, str] = {
     ),
     "lab_profile_export": "Save your current method setup (ISTDs, weightings, LoQs, calibration table, and split groups) as a reusable LabProfile.toml.",
     "report_mode": "Choose single-sheet Standard, 3-sheet Split Dilution (high/low), or auto-ranging Multi-Dilution.",
+    "cal_write_mode": (
+        "Merge keeps existing standards/analytes (ideal for adding piecewise Hg vials alongside a multi-element mix); "
+        "Replace overwrites the entire calibration matrix."
+    ),
+    "loq_lowest_std": "Sets each analyte's instrumental LoQ to the lowest positive active calibration standard (ug/L).",
+    "bulk_prep": "Apply matrix, prep group, mass, moisture (% Humidity or % Solids), volume, or DF to many rows at once.",
+    "qc_targets": "Enter certified/expected concentrations (ug/L) for CCV/CRM rows or added concentrations for SPIKE rows.",
+    "report_analytes": "Restrict client preview, Excel, and HTML exports to a subset of analytes (leave blank to export all).",
+    "report_prep_groups": (
+        "Filter client exports to one or more digestion/client prep groups (leave blank to include all active groups)."
+    ),
     "offline_html": "Embed Plotly JS directly inside the HTML file (~4 MB larger, works completely offline).",
     "audit_notes": "Free-text justification for exclusions, overrides, or QC notes saved inside recipe.toml and HTML reports.",
 }
